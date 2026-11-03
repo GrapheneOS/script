@@ -11,7 +11,7 @@ KERNEL_SRC_DIR=$(realpath "$1")
 if [[ -e "$KERNEL_SRC_DIR/build_muzel.sh" ]]; then
     targets=(muzel rango)
 else
-    targets=(raviole bluejay pantah lynx tangorpro felix shusky akita caimito comet tegu stallion)
+    targets=(bluejay pantah lynx tangorpro felix shusky akita caimito comet tegu stallion)
 fi
 
 BUILD_DIR=$2

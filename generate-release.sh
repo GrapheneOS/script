@@ -63,7 +63,7 @@ if [[ $DEVICE == @(yogi|kodiak|grizzly|cubs|rango|mustang|blazer|frankel) ]]; th
     DISABLE_UART=true
     DISABLE_DPM=true
     OTA_ARGS=--disable_ublk
-elif [[ $DEVICE == @(stallion|tegu|comet|komodo|caiman|tokay|akita|husky|shiba|felix|tangorpro|lynx|cheetah|panther|bluejay|raven|oriole) ]]; then
+elif [[ $DEVICE == @(stallion|tegu|comet|komodo|caiman|tokay|akita|husky|shiba|felix|tangorpro|lynx|cheetah|panther|bluejay) ]]; then
     BOOTLOADER=$(get_radio_image bootloader)
     [[ $DEVICE != tangorpro ]] && RADIO=$(get_radio_image baseband)
     DISABLE_UART=true
