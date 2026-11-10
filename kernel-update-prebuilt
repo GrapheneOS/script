@@ -12,42 +12,71 @@ OS_CHECKOUT_ROOT=$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")
 
 IS_MALIBU=0
 IS_LAGUNA=0
+SHOULD_REPO_SYNC=0
 
 if [[ $TARGET == @(spacecraft|yogi) ]]; then
     IS_MALIBU=1
-    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/spacecraft-kernels/6.12")
-    REPO_URL="https://gitlab.com/grapheneos/kernel_pixel_6.12.git"
+    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/spacecraft-kernels/6.18")
+    KERNEL_REPO_URL="https://github.com/GrapheneOS/kernel_pixel"
+    KERNEL_REPO_URL_SSH="git@github.com:GrapheneOS/kernel_pixel"
+    SHOULD_REPO_SYNC=1
 elif [[ $TARGET == @(muzel|rango) ]]; then
     IS_LAGUNA=1
-    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/laguna-kernels/6.6")
-    REPO_URL="https://gitlab.com/grapheneos/kernel_pixel_6.6.git"
+    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/laguna-kernels/6.18")
+    KERNEL_REPO_URL="https://github.com/GrapheneOS/kernel_pixel"
+    KERNEL_REPO_URL_SSH="git@github.com:GrapheneOS/kernel_pixel"
+    SHOULD_REPO_SYNC=1
 else
     PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/$TARGET-kernels/6.1")
-    REPO_URL="https://gitlab.com/grapheneos/kernel_pixel_6.1.git"
+    KERNEL_REPO_URL="https://gitlab.com/grapheneos/kernel_pixel_6.1"
+    KERNEL_REPO_URL_SSH="git@gitlab.com:grapheneos/kernel_pixel_6.1"
 fi
 
-[[ -e $PREBUILTS_REPO ]] || "$PREBUILTS_REPO doesn't exist"
+[[ -e $PREBUILTS_REPO ]] || user_error "$PREBUILTS_REPO doesn't exist"
 
 KERNEL_SRC_DIR=$(realpath "$1")
 
 cd "$KERNEL_SRC_DIR"
 
-[[ $(git status --short) == "" ]] || user_error "$KERNEL_SRC_DIR is not clean"
+is_kernel_src_clean() {
+    local status
+    status=$(git status --short) || return 1
+    if [[ $status == "" && $SHOULD_REPO_SYNC == 1 && -e .repo/manifest.xml ]]; then
+        # projects fetched by sync.sh are ignored by the top-level repository
+        status=$(repo forall -c 'git status --short') || return 1
+    fi
+    [[ $status == "" ]]
+}
 
-[[ $(git remote get-url origin) == "$REPO_URL" ]] || \
+is_kernel_src_clean || user_error "$KERNEL_SRC_DIR is not clean"
+
+ACTUAL_KERNEL_REPO_URL=$(git remote get-url origin)
+ACTUAL_KERNEL_REPO_URL=${ACTUAL_KERNEL_REPO_URL%.git}
+
+[[ "$ACTUAL_KERNEL_REPO_URL" == "$KERNEL_REPO_URL" || "$ACTUAL_KERNEL_REPO_URL" == "$KERNEL_REPO_URL_SSH" ]] || \
         user_error "unexpected URL of origin remote in $KERNEL_SRC_DIR"
 
 if [[ ! -v SKIP_REPO_SYNC ]]; then
     if [[ $TARGET == "stallion" ]]; then
         KERNEL_BRANCH="${branch}-stallion"
+    elif [[ $TARGET == @(muzel|rango) ]]; then
+        KERNEL_BRANCH="${branch}-muzel"
+    elif [[ $TARGET == @(spacecraft|yogi) ]]; then
+        KERNEL_BRANCH="${branch}-spacecraft"
     else
         KERNEL_BRANCH=${branch}
     fi
     git fetch origin "$KERNEL_BRANCH"
     git checkout "origin/$KERNEL_BRANCH"
-    git submodule update --recursive
 
-    [[ $(git status --short) == "" ]] || user_error "$KERNEL_SRC_DIR is not clean after branch switch"
+    if [[ $SHOULD_REPO_SYNC == 1 ]]; then
+        # check out the pinned revisions in projects that are on a local branch
+        ./sync.sh --detach
+    else
+        git submodule update --recursive
+    fi
+
+    is_kernel_src_clean || user_error "$KERNEL_SRC_DIR is not clean after branch switch"
 fi
 
 KERNEL_REVISION=$(git rev-parse HEAD)
@@ -64,10 +93,8 @@ if [[ -d $KERNEL_OUT_DIR ]]; then
     fi
 fi
 
-if [[ $IS_MALIBU == 1 ]]; then
-    "./build_$TARGET.sh" --lto="${KERNEL_LTO_MODE:-"full"}"
-elif [[ $IS_LAGUNA == 1 ]]; then
-    "./build_$TARGET.sh" --lto="${KERNEL_LTO_MODE:-"full"}" --repo_manifest="$KERNEL_SRC_DIR:$KERNEL_SRC_DIR/aosp_manifest.xml"
+if [[ $IS_LAGUNA == 1 || $IS_MALIBU == 1 ]]; then
+    "./build_$TARGET.sh"
 else
     KLEAF_REPO_MANIFEST=aosp_manifest.xml "./build_$TARGET.sh" --lto="${KERNEL_LTO_MODE:-"full"}"
 fi
@@ -85,7 +112,7 @@ DEST_DIR="$PREBUILTS_REPO/$DEST_DIR_RELATIVE"
 
 rm -rf "$DEST_DIR"
 echo "cleared $DEST_DIR"
-mkdir "$DEST_DIR"
+mkdir -p "$DEST_DIR"
 
 cd "$DIST_DIR"
 cp -- \
@@ -102,15 +129,14 @@ cp -- \
 echo "$KERNEL_REVISION" > "$DEST_DIR/src-revision"
 
 cd "$PREBUILTS_REPO"
-if [[ $IS_LAGUNA == 1 || $IS_MALIBU == 1 ]]; then
-    exec 3<>lock
-    flock --exclusive 3
-fi
+
+exec 3<.
+flock --exclusive 3
+
 git add "$DEST_DIR_RELATIVE"
 git commit -m "${COMMIT_MSG:-"$TARGET update"}"
-if [[ $IS_LAGUNA == 1 || $IS_MALIBU == 1 ]]; then
-    flock --unlock 3
-fi
+
+flock --unlock 3
 
 if [[ ${REUSE_KERNEL_OUT:-0} != 1 ]]; then
     rm -rf "$KERNEL_OUT_DIR"
