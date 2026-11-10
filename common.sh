@@ -1,6 +1,6 @@
-readonly branch=17
-readonly aosp_tag_old=android-17.0.0_r1
-readonly aosp_tag=android-17.0.0_r1
+readonly branch=17-qpr2
+readonly aosp_tag_old=android-17.0.0_r2
+readonly aosp_tag=android-17.0.0_r2
 
 user_error() {
     echo $1 >&2
@@ -19,51 +19,34 @@ readonly aosp_forks=(
     platform_build_soong
     platform_cts
     platform_development
-    platform_external_aac
-    platform_external_avb
     platform_external_cldr
     platform_external_conscrypt
-    platform_external_exfatprogs
-    platform_external_freetype
-    platform_external_hplip
     platform_external_icu
-    platform_external_libcupsfilters
-    platform_external_libhevc
-    platform_external_libjxl
-    platform_external_libopenapv
+    platform_external_libgav1
     platform_external_libpng
-    platform_external_mesa3d
     platform_external_protobuf
     platform_external_rust_android-crates-io
     platform_external_selinux
-    platform_external_tremolo
-    platform_external_wpa_supplicant_8
     platform_frameworks_av
     platform_frameworks_base
-    platform_frameworks_hardware_interfaces
     platform_frameworks_libs_systemui
     platform_frameworks_native
     platform_frameworks_opt_net_wifi
     platform_frameworks_opt_telephony
     platform_hardware_interfaces
-    platform_hardware_st_nfc
     platform_libcore
     platform_packages_apps_Calendar
-    platform_packages_apps_Car_Settings
     platform_packages_apps_CellBroadcastReceiver
     platform_packages_apps_Contacts
-    platform_packages_apps_ContactsPicker
     platform_packages_apps_Dialer
     platform_packages_apps_DocumentsUI
     platform_packages_apps_EmergencyInfo
     platform_packages_apps_Gallery2
     platform_packages_apps_Launcher3
-    platform_packages_apps_ManagedProvisioning
     platform_packages_apps_Settings
     platform_packages_apps_SettingsIntelligence
     platform_packages_apps_StorageManager
     platform_packages_apps_ThemePicker
-    platform_packages_apps_TvSettings
     platform_packages_apps_WallpaperPicker2
     platform_packages_inputmethods_LatinIME
     platform_packages_modules_adb
@@ -74,15 +57,11 @@ readonly aosp_forks=(
     platform_packages_modules_Connectivity
     platform_packages_modules_DnsResolver
     platform_packages_modules_HealthFitness
-    platform_packages_modules_IntentResolver
     platform_packages_modules_NetworkStack
-    platform_packages_modules_NeuralNetworks
     platform_packages_modules_Nfc
     platform_packages_modules_Permission
-    platform_packages_modules_Profiling
     platform_packages_modules_RemoteKeyProvisioning
     platform_packages_modules_StatsD
-    platform_packages_modules_Telephony
     platform_packages_modules_Uwb
     platform_packages_modules_Virtualization
     platform_packages_modules_Wifi
@@ -90,17 +69,12 @@ readonly aosp_forks=(
     platform_packages_providers_DownloadProvider
     platform_packages_providers_MediaProvider
     platform_packages_providers_TelephonyProvider
-    platform_packages_services_BuiltInPrintService
-    platform_packages_services_Iwlan
     platform_packages_services_Mms
     platform_packages_services_Telecomm
     platform_packages_services_Telephony
     platform_system_ca-certificates
     platform_system_core
     platform_system_extras
-    platform_system_fs_fs_mgr
-    platform_system_libfmq
-    platform_system_libufdt
     platform_system_logging
     platform_system_netd
     platform_system_sepolicy
@@ -111,7 +85,6 @@ readonly aosp_forks=(
     platform_system_zygote
     platform_tools_apksig
     platform_tools_metalava
-    trusty_lib
 )
 
 readonly independent=(
