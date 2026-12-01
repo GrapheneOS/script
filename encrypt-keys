@@ -35,13 +35,14 @@ for key in ${signing_keys[@]}; do
     fi
 done
 
-if [[ -f avb.pem ]]; then
+for key in avb apex; do
+    [[ -f $key.pem ]] || continue
     if [[ -n $password ]]; then
-        openssl pkcs8 -topk8 -in avb.pem -passin env:password -out "$tmp/avb.pem" -passout env:new_password -scrypt
+        openssl pkcs8 -topk8 -in $key.pem -passin env:password -out "$tmp/$key.pem" -passout env:new_password -scrypt
     else
-        openssl pkcs8 -topk8 -in avb.pem -out "$tmp/avb.pem" -passout env:new_password -scrypt
+        openssl pkcs8 -topk8 -in $key.pem -out "$tmp/$key.pem" -passout env:new_password -scrypt
     fi
-fi
+done
 
 unset password
 unset new_password

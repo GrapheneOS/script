@@ -1,17 +1,55 @@
 #!/bin/bash
 
+set -o errexit -o nounset -o pipefail
 source "$(dirname ${BASH_SOURCE[0]})/common.sh"
+
+readonly OS_CHECKOUT_DIR="$(realpath "$(dirname ${BASH_SOURCE[0]})/..")"
+readonly OPENSSL_DIR="$OS_CHECKOUT_DIR/prebuilts/build-tools/linux-x86/bin"
+
+openssl() {
+    "$OPENSSL_DIR/openssl" "$@"
+}
+
+avbtool() {
+    PATH=$OPENSSL_DIR:$PATH "$OS_CHECKOUT_DIR/external/avb/avbtool.py" "$@"
+}
 
 devices=($*)
 
+# All keys are created without encryption. script/encrypt-keys is used for
+# encrypting them.
+
 for device in ${devices[@]}; do
+    # Algorithm of the verified boot key (avb.pem).
+    #
+    # APEX payloads and the virt APEX images are signed with the algorithm they were
+    # built with, which is always SHA256_RSA4096. An MLDSA65 avb.pem is paired with a
+    # separate RSA-4096 key for them (apex.pem).
+    AVB_ALGORITHM=$("$OS_CHECKOUT_DIR/vendor/adevtool/bin/run" show-status -d $device --printAvbAlgorithm)
+    [[ $AVB_ALGORITHM == @(SHA256_RSA4096|MLDSA65) ]] || user_error "unsupported AVB_ALGORITHM: $AVB_ALGORITHM"
+
+    [[ -d keys/$device ]] && user_error "keys/$device directory already exists"
+
     mkdir -p keys/$device
     cd keys/$device
     CN=GrapheneOS
     for key in ${signing_keys[@]}; do
-        ../../development/tools/make_key $key "/CN=$CN/"
+        # make_key reads the password from stdin, end of input means no password
+        "$OS_CHECKOUT_DIR/development/tools/make_key" $key "/CN=$CN/" < /dev/null || true
     done
-    openssl genrsa 4096 | openssl pkcs8 -topk8 -scrypt -out avb.pem
-    ../../external/avb/avbtool.py extract_public_key --key avb.pem --output avb_pkmd.bin
+
+    echo "creating avb.pem ($AVB_ALGORITHM)"
+    if [[ $AVB_ALGORITHM == "MLDSA65" ]]; then
+        openssl genpkey -algorithm ML-DSA-65 | openssl pkcs8 -topk8 -nocrypt -out avb.pem
+    else
+        openssl genrsa 4096 | openssl pkcs8 -topk8 -nocrypt -out avb.pem
+    fi
+    avbtool extract_public_key --key avb.pem --output avb_pkmd.bin
+
+    if [[ $AVB_ALGORITHM == "MLDSA65" ]]; then
+        echo "creating apex.pem (SHA256_RSA4096)"
+        # APEXes need RSA-4096 key
+        openssl genrsa 4096 | openssl pkcs8 -topk8 -nocrypt -out apex.pem
+    fi
     cd ../..
 done
