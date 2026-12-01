@@ -7,6 +7,14 @@ user_error() {
     exit 1
 }
 
+load_release_env() {
+    local target_files=$1
+    local release_env
+    release_env=$(unzip -p "$target_files" META/env-for-generate-release.sh) ||
+        user_error "$target_files doesn't contain META/env-for-generate-release.sh"
+    eval "$release_env"
+}
+
 readonly aosp_forks=(
     device_common
     device_generic_goldfish

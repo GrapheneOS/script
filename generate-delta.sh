@@ -25,13 +25,10 @@ export PATH="$PWD/releases/$NEW/release-$DEVICE-$NEW/bin:$PATH"
 
 cd "releases/$NEW"
 
-if [[ $DEVICE == @(rango|mustang|blazer|frankel) ]]; then
-    OTA_ARGS=--disable_ublk
-else
-    OTA_ARGS=
-fi
+unset OTA_ARGS
+load_release_env release-$DEVICE-$NEW/$DEVICE-target_files.zip
 
-ota_from_target_files -k "$KEY_DIR/releasekey" $OTA_ARGS \
+ota_from_target_files -k "$KEY_DIR/releasekey" ${OTA_ARGS:-} \
     -i ../$OLD/release-$DEVICE-$OLD/$DEVICE-target_files.zip \
     release-$DEVICE-$NEW/$DEVICE-target_files.zip \
     $DEVICE-incremental-$OLD-$NEW.zip
