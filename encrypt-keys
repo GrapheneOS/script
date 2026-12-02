@@ -4,6 +4,21 @@ set -o errexit -o nounset -o pipefail
 
 source "$(dirname ${BASH_SOURCE[0]})/common.sh"
 
+# Use the OpenSSL from otatools.zip when the script is run from unpacked otatools.zip, and the one
+# from the OS checkout when it's run from there: the host OpenSSL can lack support for ML-DSA keys.
+readonly PARENT_DIR="$(realpath "$(dirname ${BASH_SOURCE[0]})/..")"
+readonly OTATOOLS_OPENSSL="$PARENT_DIR/bin/avb_openssl"
+readonly OS_CHECKOUT_OPENSSL="$PARENT_DIR/prebuilts/build-tools/linux-x86/bin/openssl"
+if [[ -x $OTATOOLS_OPENSSL ]]; then
+    openssl() {
+        "$OTATOOLS_OPENSSL" "$@"
+    }
+elif [[ -x $OS_CHECKOUT_OPENSSL ]]; then
+    openssl() {
+        "$OS_CHECKOUT_OPENSSL" "$@"
+    }
+fi
+
 [[ $# -ne 1 ]] && user_error "expected 1 argument (key directory)"
 
 cd $1
