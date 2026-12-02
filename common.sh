@@ -27,6 +27,7 @@ readonly aosp_forks=(
     platform_build_soong
     platform_cts
     platform_development
+    platform_external_avb
     platform_external_cldr
     platform_external_conscrypt
     platform_external_icu
