@@ -15,10 +15,18 @@ else
     exit 1
 fi
 
+# The incremental analysis cache of Soong-only builds is only used when the out directory is reused
+# for the same device. Filling it for the clean builds below would double the analysis time and take
+# about 20 GB of disk space.
+export SOONG_INCREMENTAL_ANALYSIS=false
+
 for device in ${devices[@]}; do
     rm -rf out || exit 1
     lunch $device-cur-user || exit 1
-    if [[ $device = @(bluejay) ]]; then
+    if get_build_var report_config | grep -qx SOONG_ONLY=true; then
+        # Soong-only builds don't have separate targets for the boot images
+        m target-files-package otatools-package || exit 1
+    elif [[ $device = @(bluejay) ]]; then
         m vendorbootimage target-files-package otatools-package || exit 1
     else
         m vendorbootimage vendorkernelbootimage target-files-package otatools-package || exit 1
