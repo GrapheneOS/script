@@ -186,7 +186,7 @@ source device/common/generate-factory-images-common.sh
 # Output zip name defaults to <outer zip dir name>.zip
 fastboot -S $FASTBOOT_MAX_DOWNLOAD_SIZE optimize-factory-image $DEVICE-factory-$BUILD_NUMBER.zip $DEVICE-install-$BUILD_NUMBER
 
-if [[ -f "$KEY_DIR/id_ed25519" ]]; then
+if [[ -f "$KEY_DIR/id_ecdsa" ]]; then
     export PATH="$OLD_PATH"
-    ssh-keygen -Y sign -n "factory images" -f "$KEY_DIR/id_ed25519" $DEVICE-install-$BUILD_NUMBER.zip
+    ssh-keygen -Y sign -n "factory images" -f "$KEY_DIR/id_ecdsa" $DEVICE-install-$BUILD_NUMBER.zip
 fi
