@@ -16,8 +16,20 @@ avbtool() {
 
 devices=($*)
 
-# All keys are created without encryption. script/encrypt-keys is used for
-# encrypting them.
+# Keys are created without encryption in tmpfs. When a passphrase is provided,
+# they're encrypted there with script/encrypt-keys before being moved to the
+# keys directory to avoid writing unencrypted keys to persistent storage.
+
+read -rp "Enter key passphrase (empty if none): " -s new_password
+echo
+if [[ -n $new_password ]]; then
+    read -rp "Confirm key passphrase: " -s confirm_new_password
+    echo
+    [[ $new_password == "$confirm_new_password" ]] || user_error "passphrase does not match"
+fi
+
+TMP_KEY_DIR=$(mktemp -d /dev/shm/generate-keys.XXXXXXXXXX)
+trap "rm -rf \"$TMP_KEY_DIR\"" EXIT
 
 for device in ${devices[@]}; do
     # Algorithm of the verified boot key (avb.pem).
@@ -30,8 +42,8 @@ for device in ${devices[@]}; do
 
     [[ -d keys/$device ]] && user_error "keys/$device directory already exists"
 
-    mkdir -p keys/$device
-    cd keys/$device
+    mkdir "$TMP_KEY_DIR/$device"
+    cd "$TMP_KEY_DIR/$device"
     CN=GrapheneOS
     for key in ${signing_keys[@]}; do
         # make_key reads the password from stdin, end of input means no password
@@ -51,5 +63,13 @@ for device in ${devices[@]}; do
         # APEXes need RSA-4096 key
         openssl genrsa 4096 | openssl pkcs8 -topk8 -nocrypt -out apex.pem
     fi
-    cd ../..
+    cd - > /dev/null
+
+    if [[ -n $new_password ]]; then
+        echo "encrypting keys"
+        password= new_password=$new_password "$OS_CHECKOUT_DIR/script/encrypt-keys" "$TMP_KEY_DIR/$device"
+    fi
+
+    mkdir -p keys
+    mv "$TMP_KEY_DIR/$device" keys/$device
 done
