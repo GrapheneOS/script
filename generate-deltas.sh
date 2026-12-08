@@ -17,4 +17,4 @@ shift
 
 export TMPDIR="${OUT:-$PWD/delta-generation}"
 
-parallel -j4 -q script/generate-delta.sh ::: stallion rango mustang blazer frankel tegu comet komodo caiman tokay akita husky shiba felix tangorpro lynx cheetah panther bluejay ::: $@ ::: $SOURCE
+parallel -j4 -q script/generate-delta.sh ::: yogi kodiak grizzly cubs stallion rango mustang blazer frankel tegu comet komodo caiman tokay akita husky shiba felix tangorpro lynx cheetah panther bluejay ::: $@ ::: $SOURCE
