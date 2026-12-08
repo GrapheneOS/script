@@ -14,4 +14,4 @@ chrt -b -p 0 $$
 
 export TMPDIR="${OUT:-$PWD/delta-generation}"
 
-parallel -j4 -q script/generate-release.sh ::: stallion rango mustang blazer frankel tegu comet komodo caiman tokay akita husky shiba felix tangorpro lynx cheetah panther bluejay ::: $1
+parallel -j4 -q script/generate-release.sh ::: yogi kodiak grizzly cubs stallion rango mustang blazer frankel tegu comet komodo caiman tokay akita husky shiba felix tangorpro lynx cheetah panther bluejay ::: $1
