@@ -3,13 +3,13 @@
 source build/envsetup.sh
 
 if [[ $HOSTNAME == granite ]]; then
-    readonly devices=(stallion frankel caiman shiba cheetah)
+    readonly devices=(yogi stallion frankel caiman shiba cheetah)
 elif [[ $HOSTNAME = raphael ]]; then
-    readonly devices=(rango tegu tokay felix panther)
+    readonly devices=(kodiak rango tegu tokay felix panther)
 elif [[ $HOSTNAME = raptor ]]; then
-    readonly devices=(mustang comet akita tangorpro bluejay)
+    readonly devices=(grizzly mustang comet akita tangorpro bluejay)
 elif [[ $HOSTNAME = vermeer ]]; then
-    readonly devices=(blazer komodo husky lynx)
+    readonly devices=(cubs blazer komodo husky lynx)
 else
     echo invalid hostname >&2
     exit 1
