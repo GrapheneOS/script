@@ -3,13 +3,13 @@
 source build/envsetup.sh
 
 if [[ $HOSTNAME == granite ]]; then
-    readonly devices=(yogi stallion frankel caiman shiba cheetah)
+    readonly devices=(yogi stallion frankel caiman shiba cheetah oriole)
 elif [[ $HOSTNAME = raphael ]]; then
     readonly devices=(kodiak rango tegu tokay felix panther)
 elif [[ $HOSTNAME = raptor ]]; then
     readonly devices=(grizzly mustang comet akita tangorpro bluejay)
 elif [[ $HOSTNAME = vermeer ]]; then
-    readonly devices=(cubs blazer komodo husky lynx)
+    readonly devices=(cubs blazer komodo husky lynx raven)
 else
     echo invalid hostname >&2
     exit 1
@@ -26,7 +26,7 @@ for device in ${devices[@]}; do
     if get_build_var report_config | grep -qx SOONG_ONLY=true; then
         # Soong-only builds don't have separate targets for the boot images
         m target-files-package otatools-package || exit 1
-    elif [[ $device = @(bluejay) ]]; then
+    elif [[ $device = @(bluejay|raven|oriole) ]]; then
         m vendorbootimage target-files-package otatools-package || exit 1
     else
         m vendorbootimage vendorkernelbootimage target-files-package otatools-package || exit 1
