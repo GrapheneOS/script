@@ -182,11 +182,12 @@ img_from_target_files $TARGET_FILES $DEVICE-img-$BUILD_NUMBER.zip
 
 source device/common/generate-factory-images-common.sh
 
-# Second arg to optimize-factory-image is the name of outer zip directory.
-# Output zip name defaults to <outer zip dir name>.zip
-fastboot -S $FASTBOOT_MAX_DOWNLOAD_SIZE optimize-factory-image $DEVICE-factory-$BUILD_NUMBER.zip $DEVICE-install-$BUILD_NUMBER
+INSTALL_DIR=$DEVICE-install-$BUILD_NUMBER
+fastboot -S "$FASTBOOT_MAX_DOWNLOAD_SIZE" optimize-factory-image "$DEVICE-factory-$BUILD_NUMBER.zip" "$INSTALL_DIR"
+soong_zip -o "$INSTALL_DIR.zip" -C . -D "$INSTALL_DIR"
+rm -r -- "$INSTALL_DIR"
 
 if [[ -f "$KEY_DIR/id_ecdsa" ]]; then
     export PATH="$OLD_PATH"
-    ssh-keygen -Y sign -n "factory images" -f "$KEY_DIR/id_ecdsa" $DEVICE-install-$BUILD_NUMBER.zip
+    ssh-keygen -Y sign -n "factory images" -f "$KEY_DIR/id_ecdsa" "$INSTALL_DIR.zip"
 fi
