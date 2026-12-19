@@ -56,6 +56,8 @@ for repo in ${independent[@]}; do
     cd $repo
     if [[ $repo = kernel_pixel_6.18_muzel ]]; then
         git checkout 17-qpr2-muzel
+    elif [[ $repo = kernel_pixel_6.18_spacecraft ]]; then
+        git checkout 17-qpr2-spacecraft
     else
         git checkout $branch
     fi
