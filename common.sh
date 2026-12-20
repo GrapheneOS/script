@@ -30,6 +30,7 @@ readonly aosp_forks=(
     platform_external_avb
     platform_external_cldr
     platform_external_conscrypt
+    platform_external_exfatprogs
     platform_external_icu
     platform_external_libgav1
     platform_external_libpng
