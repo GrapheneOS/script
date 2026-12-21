@@ -28,6 +28,9 @@ TARGET_FILES_INPUT=$PWD/releases/$BUILD_NUMBER/$TARGET_FILES
 
 rm -rf $RELEASE_OUT
 mkdir -p $RELEASE_OUT
+# note that "tmp" dir is used and deleted by device/common/generate-factory-images-common.sh
+export TMPDIR=$(realpath $RELEASE_OUT)/tmpdir
+mkdir -p $TMPDIR
 unzip releases/$BUILD_NUMBER/$DEVICE-otatools.zip -d $RELEASE_OUT
 cd $RELEASE_OUT
 # make soong ignore Android.bp from unpacked otatools to avoid breaking subsequent builds
