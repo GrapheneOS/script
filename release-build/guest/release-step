@@ -1,0 +1,259 @@
+#!/usr/bin/python3 -I
+"""Run one step of an isolated release build inside a guest.
+
+fetch: download the Gradle distribution named by the project's wrapper
+       properties, run the release tasks with a fresh home and network
+       access through --proxy, then pack the distribution and every
+       downloaded dependency into a tar archive. Everything about this step
+       is untrusted.
+build: run the same tasks offline with only the files that depfilter.py
+       accepted from that archive, and pack the release outputs into a tar
+       archive. The guest's init has already run the filter, as another
+       user, so this step never sees the archive itself.
+
+Both steps write their archive as a stream, so --out can be a raw disk.
+The guest provides HOME (fresh and writable), JAVA_HOME and ANDROID_HOME.
+"""
+
+import argparse
+import contextlib
+import glob
+import hashlib
+import importlib.util
+import os
+import stat
+import subprocess
+import sys
+import tarfile
+import urllib.parse
+import urllib.request
+import zipfile
+
+GUEST_DIR = os.path.dirname(os.path.realpath(__file__))
+
+# A server that sends nothing for this long is an error.
+SILENCE_SECONDS = 60
+
+_spec = importlib.util.spec_from_file_location("depfilter", os.path.join(GUEST_DIR, "depfilter.py"))
+depfilter = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(depfilter)
+
+
+def log(message):
+    print(f"release-step: {message}", file=sys.stderr, flush=True)
+
+
+def home():
+    return os.environ["HOME"]
+
+
+def prepare_gradle_home(proxy=None):
+    """Write a Gradle user home that uses the provided JDK and SDK only, and proxy if given."""
+    gradle_home = os.path.join(home(), ".gradle")
+    os.makedirs(gradle_home, exist_ok=True)
+    with open(os.path.join(gradle_home, "gradle.properties"), "w", encoding="utf-8") as f:
+        f.write(
+            "org.gradle.java.installations.auto-detect=false\n"
+            "org.gradle.java.installations.auto-download=false\n"
+            f"org.gradle.java.installations.paths={os.environ['JAVA_HOME']}\n"
+            "android.builder.sdkDownload=false\n"
+        )
+        if proxy:
+            host, port = proxy.rsplit(":", 1)
+            for scheme in ("https", "http"):
+                f.write(f"systemProp.{scheme}.proxyHost={host}\nsystemProp.{scheme}.proxyPort={port}\n")
+    env = dict(os.environ, GRADLE_USER_HOME=gradle_home)
+    return gradle_home, env
+
+
+def use_proxy(proxy):
+    """Send the HTTP(S) requests of this process and its children to proxy, HOST:PORT.
+
+    Gradle gets the proxy from the system properties that prepare_gradle_home
+    writes, Python from the environment, and Yarn from ~/.yarnrc.
+    """
+    url = f"http://{proxy}"
+    for name in ("https_proxy", "http_proxy"):
+        os.environ[name] = os.environ[name.upper()] = url
+    os.environ["no_proxy"] = os.environ["NO_PROXY"] = "localhost,127.0.0.1,::1"
+    with open(os.path.join(home(), ".yarnrc"), "w", encoding="utf-8") as f:
+        f.write(f'https-proxy "{url}"\nproxy "{url}"\n')
+
+
+def run_gradle(command, src, tasks, env):
+    command = command + [
+        "--console=plain",
+        "--no-daemon",
+        # The configuration cache lets tasks of one project run at the same
+        # time. The Kotlin plugin then runs yarn twice at once, and the yarn
+        # that waits for the other for more than a minute ends without an error
+        # and without installing anything: it waits on a silent connection to
+        # the other's HTTP server, which Node.js closes.
+        # https://github.com/yarnpkg/yarn/blob/v1.22.22/src/cli/index.js#L510-L520
+        "--no-configuration-cache",
+        "--dependency-verification",
+        "strict",
+        "--project-dir",
+        src,
+        *tasks,
+    ]
+    log("running " + " ".join(command))
+    subprocess.run(command, cwd=src, env=env, check=True)
+
+
+def download_distribution(src):
+    """Download the distribution that the Gradle wrapper would use.
+
+    The wrapper deletes the zip after unpacking it, and the build step needs
+    the zip to check distributionSha256Sum.
+    """
+    props = depfilter.read_properties(os.path.join(src, "gradle", "wrapper", "gradle-wrapper.properties"))
+    url = props["distributionUrl"]
+    name = os.path.basename(urllib.parse.urlsplit(url).path)
+    path = os.path.join(home(), "gradle-download", name)
+    os.makedirs(os.path.dirname(path))
+    log(f"downloading {url}")
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=SILENCE_SECONDS) as response, open(path, "wb") as out:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    expected = props.get("distributionSha256Sum")
+    if not expected or digest.hexdigest() != expected.lower():
+        raise SystemExit(f"release-step: {url} has sha256 {digest.hexdigest()}, but distributionSha256Sum is {expected}")
+    return path
+
+
+def fetch(args):
+    use_proxy(args.proxy)
+    distribution = download_distribution(args.src)
+    gradle = extract_distribution(distribution)
+    gradle_home, env = prepare_gradle_home(args.proxy)
+    run_gradle([gradle], args.src, args.task, env)
+
+    roots = [
+        (os.path.dirname(distribution), lambda name: True),
+        (os.path.join(gradle_home, "caches", "modules-2", "files-2.1"), lambda name: True),
+        (os.path.join(home(), ".cache", "yarn"), lambda name: name == ".yarn-tarball.tgz"),
+    ]
+    count = 0
+    with write_archive(args.out) as tar:
+        for root, wanted in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames.sort()
+                for filename in sorted(filenames):
+                    path = os.path.join(dirpath, filename)
+                    if wanted(filename) and stat.S_ISREG(os.lstat(path).st_mode):
+                        tar.add(path, arcname=os.path.relpath(path, home()), recursive=False)
+                        count += 1
+    log(f"packed {count} files into {args.out}")
+
+
+@contextlib.contextmanager
+def write_archive(path):
+    """A tar stream written to path and synced to disk when it is complete."""
+    with open(path, "wb") as f:
+        with tarfile.open(fileobj=f, mode="w|") as tar:
+            yield tar
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def extract_distribution(path):
+    target = os.path.join(home(), "gradle-dist")
+    with zipfile.ZipFile(path) as dist:
+        dist.extractall(target)
+        for info in dist.infolist():
+            mode = (info.external_attr >> 16) & 0o777
+            if mode and not info.is_dir():
+                os.chmod(os.path.join(target, info.filename), mode)
+    launchers = glob.glob(os.path.join(target, "*", "bin", "gradle"))
+    if len(launchers) != 1:
+        raise SystemExit(f"release-step: expected one Gradle launcher, found {launchers}")
+    return launchers[0]
+
+
+def pack_output(tar, path, name):
+    """Add path to tar as name, with only regular files and directories."""
+    info = os.lstat(path)
+    if stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode):
+        # Not from gettarinfo, which stores a second hard link to a file as a link.
+        member = tarfile.TarInfo(name)
+        member.mode = stat.S_IMODE(info.st_mode)
+        member.mtime = info.st_mtime
+        if stat.S_ISREG(info.st_mode):
+            member.size = info.st_size
+            with open(path, "rb") as f:
+                tar.addfile(member, f)
+        else:
+            member.type = tarfile.DIRTYPE
+            tar.addfile(member)
+            for entry in sorted(os.listdir(path)):
+                pack_output(tar, os.path.join(path, entry), f"{name}/{entry}")
+    else:
+        raise SystemExit(f"release-step: {path} is not a regular file or directory")
+
+
+def build(args):
+    zips = glob.glob(os.path.join(args.deps, "gradle", "*.zip"))
+    if len(zips) != 1:
+        raise SystemExit(f"release-step: expected one Gradle distribution, found {zips}")
+    gradle = extract_distribution(zips[0])
+
+    with open(os.path.join(home(), ".yarnrc"), "w", encoding="utf-8") as f:
+        f.write(f'yarn-offline-mirror "{os.path.join(args.deps, "npm")}"\n')
+    _, env = prepare_gradle_home()
+    env["RELEASE_DEPS"] = args.deps
+    run_gradle(
+        [gradle, "--offline", "--init-script", os.path.join(GUEST_DIR, "offline.init.gradle.kts")],
+        args.src,
+        args.task,
+        env,
+    )
+
+    outputs = {}
+    for pattern in args.collect:
+        matches = sorted(glob.glob(os.path.join(args.src, pattern)))
+        if not matches:
+            raise SystemExit(f"release-step: nothing matches {pattern}")
+        for path in matches:
+            name = os.path.basename(path)
+            if name in outputs:
+                raise SystemExit(f"release-step: {path} and {outputs[name]} have the same name")
+            outputs[name] = path
+    with write_archive(args.out) as tar:
+        for name, path in outputs.items():
+            pack_output(tar, path, name)
+            log(f"collected {os.path.relpath(path, args.src)}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    steps = parser.add_subparsers(dest="step", required=True)
+
+    fetch_parser = steps.add_parser("fetch")
+    fetch_parser.add_argument("--src", required=True)
+    fetch_parser.add_argument("--out", required=True, help="tar archive (file or block device)")
+    fetch_parser.add_argument("--proxy", required=True, help="HOST:PORT of the HTTPS proxy to use")
+    fetch_parser.add_argument("--task", action="append", required=True)
+
+    build_parser = steps.add_parser("build")
+    build_parser.add_argument("--src", required=True)
+    build_parser.add_argument("--deps", required=True, help="directory of the files that depfilter.py accepted")
+    build_parser.add_argument("--out", required=True, help="tar archive (file or block device)")
+    build_parser.add_argument("--task", action="append", required=True)
+    build_parser.add_argument(
+        "--collect", action="append", required=True, help="glob relative to --src"
+    )
+
+    args = parser.parse_args()
+    try:
+        {"fetch": fetch, "build": build}[args.step](args)
+    except subprocess.CalledProcessError as e:
+        log(f"{e.cmd[0]} failed with exit code {e.returncode}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

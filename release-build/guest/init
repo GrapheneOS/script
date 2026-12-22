@@ -1,0 +1,254 @@
+#!/usr/bin/python3 -I
+"""Init of a build VM, started by /init from the job disk.
+
+Sets up the guest, runs one release step as the unprivileged user "builder",
+records on the status disk whether it succeeded, and stops the VM.
+
+Before the build step, depfilter.py runs as a user of its own. Only that user
+can read the fetch step's output, and the builder can read but not change the
+files that the filter accepts: the project's code, and the plugins and
+libraries it runs, get nothing that the source does not pin.
+
+Disks, whose devices /init passes as a JSON object in the first argument:
+  job        this disk, mounted at /job: job.json, guest scripts, project source
+  toolchain  JDK and Android SDK, mounted read-only at /opt/toolchain
+  scratch    an empty ext4 file system, mounted at /work
+  output     raw disk that the step writes a tar stream to
+  status     raw disk that this init writes "ok" or the failure to
+  input      raw read-only disk with the fetch step's tar stream, which only the
+             filter may read (build step only)
+
+The fetch VM has no network device, only vsock. Its release step uses a port of
+127.0.0.1 as an HTTPS proxy, which vsock-bridge forwards to the host's proxy.
+The build VM has neither.
+"""
+
+import ctypes
+import fcntl
+import json
+import os
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import traceback
+
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND = 1, 2, 4, 8, 4096
+PR_SET_NO_NEW_PRIVS = 38
+RB_AUTOBOOT = 0x01234567  # Firecracker stops the VM when the guest reboots.
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
+
+BUILDER = "builder"  # in the /etc/passwd of the root file system
+FILTER = 1001
+NOBODY = 65534
+PROXY_ADDRESS = "127.0.0.1"
+STATUS_BYTES = 512  # one sector, the least that a disk can write
+BUILDER_ENV = {
+    "PATH": "/usr/bin",
+    "HOME": "/work/home",
+    "LANG": "C.UTF-8",
+    "TERM": "dumb",
+    "JAVA_HOME": "/opt/toolchain/jdk",
+    "ANDROID_HOME": "/opt/toolchain/android-sdk",
+}
+PLAIN_ENV = {"PATH": "/usr/bin", "LANG": "C.UTF-8"}
+FILTER_DIR = "/work/filter"
+DEPS = f"{FILTER_DIR}/deps"
+
+# Parts of the kernel that no step needs and that exploits often use. The
+# values cannot be changed back without root.
+SYSCTLS = {
+    "user/max_user_namespaces": "0",
+    "kernel/io_uring_disabled": "2",
+    "kernel/modules_disabled": "1",
+    "kernel/kexec_load_disabled": "1",
+    "kernel/dmesg_restrict": "1",
+    "kernel/kptr_restrict": "2",
+}
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def log(message):
+    print(f"init: {message}", file=sys.stderr, flush=True)
+
+
+def check(result, what):
+    if result != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"{what}: {os.strerror(errno)}")
+
+
+def mount(source, target, fstype, flags, data=None):
+    encode = lambda value: value.encode() if value is not None else None
+    check(libc.mount(encode(source), encode(target), encode(fstype), flags, encode(data)), f"mount {target}")
+
+
+def loopback_up():
+    """Gradle and the Kotlin daemon talk to their workers over loopback."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        request = struct.pack("16sH22x", b"lo", 0)
+        flags = struct.unpack("16sH22x", fcntl.ioctl(s, SIOCGIFFLAGS, request))[1]
+        fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sH22x", b"lo", flags | IFF_UP))
+
+
+def give(path, owner, mode):
+    shutil.chown(path, owner, owner)
+    os.chmod(path, mode)
+
+
+def make_dir(path, mode, owner=0):
+    os.mkdir(path)
+    give(path, owner, mode)
+
+
+def harden(root="/proc/sys"):
+    for name, value in SYSCTLS.items():
+        with open(os.path.join(root, name), "r+") as f:
+            f.write(value)
+
+
+def setup(disks):
+    mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=755")
+    os.mkdir("/dev/shm")
+    mount("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=1777")
+    mount(disks["toolchain"], "/opt/toolchain", "ext4", MS_RDONLY | MS_NOSUID | MS_NODEV)
+    mount(disks["scratch"], "/work", "ext4", MS_NOSUID | MS_NODEV)
+    make_dir("/work/home", 0o700, BUILDER)
+    make_dir("/work/src", 0o755, BUILDER)
+    make_dir("/work/tmp", 0o1777)
+    mount("/work/tmp", "/tmp", None, MS_BIND)  # keeps the flags of /work
+    give(disks["output"], BUILDER, 0o600)
+    if "input" in disks:
+        make_dir(FILTER_DIR, 0o755, FILTER)
+        give(disks["input"], FILTER, 0o400)
+    loopback_up()
+    socket.sethostname("build")
+    harden()
+    check(libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "prctl")
+
+
+def run_as(user, argv, env, cwd):
+    """Run argv as user, reaping every orphan until it exits."""
+    log("running " + " ".join(argv))
+    child = subprocess.Popen(
+        argv,
+        user=user,
+        group=user,
+        extra_groups=[],
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    while True:
+        pid, status = os.wait()
+        if pid == child.pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return child.returncode
+
+
+def start_proxy_bridge(port):
+    """Listen on port and hand the socket to vsock-bridge, run as nobody, which connects to the same port of the host."""
+    listener = socket.create_server((PROXY_ADDRESS, port), backlog=128)
+    subprocess.Popen(
+        ["/usr/bin/python3", "-I", "/job/guest/vsock-bridge", "--fd", str(listener.fileno()), "--host-port", str(port)],
+        user=NOBODY,
+        group=NOBODY,
+        extra_groups=[],
+        env=PLAIN_ENV,
+        cwd="/",
+        stdin=subprocess.DEVNULL,
+        pass_fds=[listener.fileno()],
+        start_new_session=True,
+    )
+    listener.close()
+
+
+def step_command(job, disks):
+    command = ["/usr/bin/python3", "-I", "/job/guest/release-step", job["step"], "--src", "/work/src"]
+    command += ["--out", disks["output"]]
+    if job["step"] == "fetch":
+        command += ["--proxy", f"{PROXY_ADDRESS}:{job['proxy_port']}"]
+    elif job["step"] == "build":
+        command += ["--deps", DEPS]
+        command += [arg for pattern in job["collect"] for arg in ("--collect", pattern)]
+    else:
+        raise ValueError(f"unknown step {job['step']!r}")
+    return command + [arg for task in job["tasks"] for arg in ("--task", task)]
+
+
+def filter_command(disks):
+    command = ["/usr/bin/python3", "-I", "/job/guest/depfilter.py", "--source", "/job/src"]
+    return command + ["--input", disks["input"], "--output", DEPS]
+
+
+def run_job(job, disks):
+    """Run the commands of the job's step in order, up to the first that fails."""
+    commands = [
+        (BUILDER, ["/usr/bin/cp", "-R", "/job/src/.", "/work/src/"], BUILDER_ENV, "/work"),
+        (BUILDER, step_command(job, disks), BUILDER_ENV, "/work"),
+    ]
+    if job["step"] == "build":
+        commands.insert(0, (FILTER, filter_command(disks), PLAIN_ENV, "/"))
+    setup(disks)
+    if job["step"] == "fetch":
+        start_proxy_bridge(job["proxy_port"])
+    for command in commands:
+        code = run_as(*command)
+        if code != 0:
+            return code
+    return 0
+
+
+def stop_everything():
+    try:
+        os.kill(-1, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    while True:
+        try:
+            os.wait()
+        except ChildProcessError:
+            return
+
+
+def write_status(path, message):
+    data = message.encode()[:STATUS_BYTES].ljust(STATUS_BYTES, b"\0")
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def main():
+    message = "failed: init error\n"
+    disks = {}
+    try:
+        disks = json.loads(sys.argv[1])
+        with open("/job/job.json") as f:
+            job = json.load(f)
+        code = run_job(job, disks)
+        message = "ok\n" if code == 0 else f"failed: exit code {code}\n"
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        stop_everything()
+        log(message.strip())
+        try:
+            if "status" in disks:
+                write_status(disks["status"], message)
+        finally:
+            os.sync()
+            libc.reboot(RB_AUTOBOOT)
+
+
+if __name__ == "__main__":
+    if os.getpid() != 1:
+        # stop_everything() would kill every process of the user who runs this outside a VM.
+        raise SystemExit("init: this runs only as the first process of a build VM")
+    main()

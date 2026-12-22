@@ -1,0 +1,162 @@
+#!/usr/bin/python3 -I
+"""Build a release of an app in two Firecracker VMs, without root.
+
+    release-build/build [--out DIR] PROJECT REV
+
+The fetch VM runs the release tasks with a fresh Gradle home and downloads
+what they need through a proxy that allows only the hosts in
+allowed-hosts.txt. The build VM has no network: it keeps only the downloads
+that match the hashes pinned in the project's source, and runs the same tasks
+offline. The outputs, which are not signed, go to DIR, by default
+./<project>-<rev>.
+
+PROJECT is a git checkout; its directory name selects its entry in
+projects.toml. REV is any tag, branch or commit in it.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from host import cache as cachedir
+from host import network, steps, unpack, vm
+from host.common import Error, default_cache_dir, file_sha256, load_toml, log
+
+
+class Stopped(BaseException):
+    """One of STOP_SIGNALS, raised like KeyboardInterrupt so that the build cleans up before it exits."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+STOP_SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
+
+
+def stop(signum, frame):
+    # Another signal must not interrupt the cleanup.
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+    raise Stopped(signum)
+
+
+def handle_stop_signals():
+    for number in STOP_SIGNALS:
+        # nohup ignores SIGHUP; leave that as it is.
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, stop)
+
+
+def default_out(name, rev):
+    return os.path.join(os.getcwd(), f"{name}-{re.sub(r'[^A-Za-z0-9._+-]', '-', rev)}")
+
+
+def new_run_dir(cache):
+    """A new directory for the disks and logs of one build."""
+    runs = os.path.join(cache, "runs")
+    os.makedirs(runs, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for suffix in [""] + [f"-{n}" for n in range(2, 100)]:
+        path = os.path.join(runs, stamp + suffix)
+        try:
+            os.mkdir(path, 0o700)
+            return path
+        except FileExistsError:
+            pass
+    raise Error(f"cannot make a run directory in {runs}")
+
+
+def publish(disk, out, patterns):
+    """Unpack the build step's output disk, which holds what patterns match, into the new directory out."""
+    work = tempfile.mkdtemp(dir=os.path.dirname(out), prefix=f".{os.path.basename(out)}.", suffix=".partial")
+    try:
+        staged = os.path.join(work, "out")
+        names = unpack.extract(disk, staged, patterns, max_bytes=steps.OUTPUT_SIZE["build"])
+        if os.path.lexists(out):
+            raise Error(f"{out} appeared during the build")
+        os.rename(staged, out)
+    finally:
+        shutil.rmtree(work)
+    return names
+
+
+def build(args):
+    project = os.path.realpath(args.project)
+    name = os.path.basename(project)
+    projects = load_toml("projects.toml")
+    if name not in projects:
+        raise Error(f"projects.toml has no entry for {name}")
+    steps.check_config(name, projects[name])
+    commit = steps.resolve_commit(project, args.rev)
+    steps.check_source(project, commit)
+    out = os.path.abspath(args.out) if args.out else default_out(name, args.rev)
+    if os.path.lexists(out):
+        raise Error(f"{out} already exists")
+    if not os.path.isdir(os.path.dirname(out)):
+        raise Error(f"{os.path.dirname(out)} is not a directory")
+    # Only publish needs this, and it runs after both VMs.
+    if not os.access(os.path.dirname(out), os.W_OK | os.X_OK):
+        raise Error(f"cannot write to {os.path.dirname(out)}")
+
+    cache = os.path.abspath(args.cache)
+    toolchain = load_toml("toolchain.toml")
+    with cachedir.in_use(cache, lambda: steps.prepare(cache, toolchain, args.vcpus, args.mem_mib)) as machine:
+        steps.check_space(cache)
+        run_dir = new_run_dir(cache)
+        log(f"building {name} {args.rev}, commit {commit}; logs in {run_dir}")
+        started = time.monotonic()
+        common = dict(run_dir=run_dir, project=project, commit=commit, config=projects[name])
+        try:
+            with network.Proxy(run_dir) as proxy:
+                fetched = steps.run_step(machine, "fetch", vsock_dir=proxy.net_dir, **common)
+            built = steps.run_step(machine, "build", input_disk=fetched, **common)
+            names = publish(built, out, projects[name]["collect"])
+        finally:
+            cachedir.remove_disks(run_dir)
+
+    minutes = (time.monotonic() - started) / 60
+    log(f"built {name} {args.rev}, commit {commit}, in {minutes:.0f} minutes; logs in {run_dir}")
+    for entry in names:
+        path = os.path.join(out, entry)
+        if os.path.isfile(path):
+            print(f"{file_sha256(path)}  {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__.split("\n\n", 2)[2],
+    )
+    parser.add_argument("project", metavar="PROJECT", help="git checkout of the app")
+    parser.add_argument("rev", metavar="REV", help="tag, branch or commit to build")
+    parser.add_argument("--out", metavar="DIR", help="new directory for the outputs (default: ./<project>-<rev>)")
+    parser.add_argument("--cache", metavar="DIR", default=default_cache_dir(),
+                        help="new directory for the cache and the logs, or that of earlier builds (default: %(default)s)")
+    parser.add_argument("--vcpus", type=int, default=vm.default_vcpus(), help="vCPUs of each VM (default: %(default)s)")
+    parser.add_argument("--mem-mib", type=int, default=vm.DEFAULT_MEM_MIB,
+                        help="memory of each VM in MiB (default: %(default)s)")
+    args = parser.parse_args()
+    # The images take their file modes from the umask, and the guest reads them
+    # as other users than the owner.
+    os.umask(0o022)
+    handle_stop_signals()
+    try:
+        build(args)
+    except (Error, OSError, subprocess.CalledProcessError) as e:
+        sys.exit(f"release-build: {e}")
+    except Stopped as e:
+        log(f"stopped by {signal.Signals(e.signum).name}")
+        sys.exit(128 + e.signum)
+
+
+if __name__ == "__main__":
+    main()

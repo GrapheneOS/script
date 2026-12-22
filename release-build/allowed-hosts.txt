@@ -1,0 +1,23 @@
+# Hosts that the fetch VM may reach, on port 443 only, through the host's
+# proxy. One list for every project in projects.toml.
+#
+# One lowercase host name per line; a name matches only itself. The proxy logs
+# every request it denies to proxy.log in the run directory, and the build
+# prints a summary of them.
+
+# Gradle distributions: services.gradle.org redirects to GitHub releases.
+services.gradle.org
+github.com
+release-assets.githubusercontent.com
+
+# Maven repositories: google(), mavenCentral() and gradlePluginPortal().
+dl.google.com
+maven.google.com
+repo.maven.apache.org
+plugins.gradle.org
+plugins-artifacts.gradle.org
+
+# Kotlin/Wasm: Node.js and npm packages; Kotlin's karma fork comes from GitHub.
+nodejs.org
+registry.yarnpkg.com
+codeload.github.com

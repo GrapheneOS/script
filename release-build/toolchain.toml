@@ -1,0 +1,66 @@
+# Everything the build VMs run that does not come from the project itself.
+#
+# Each file is downloaded once into the cache and checked against its sha256
+# before use. To update a pin, verify the new file the way the comment next to
+# it says, then change url and sha256 together.
+
+# Verified against the release's .sha256.txt file.
+[firecracker]
+url = "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz"
+sha256 = "1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd"
+binary = "release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64"
+
+# Verified with linux-6.18.70.tar.sign: signed by Greg Kroah-Hartman
+# (647F28654894E3BD457199BE38DBBDC86092693E). The sign file covers the
+# decompressed tar.
+[kernel]
+url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz"
+sha256 = "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c"
+
+# Firecracker's own config for this kernel series. Firecracker publishes no hash
+# of it: compare the file with the one in a git checkout of the release tag.
+[kernel.config]
+url = "https://raw.githubusercontent.com/firecracker-microvm/firecracker/v1.18.0/resources/guest_configs/microvm-kernel-ci-x86_64-6.18.config"
+sha256 = "ba22401a0c7292a4c024ebcd10a562d4a1f1bfd2faed671406d3b159c0cf5215"
+
+# Verified with the .sig file: signed by Adoptium
+# (3B04D753C9050D9A5D343F39843C48A565F8F04B).
+[jdk]
+url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.3%2B9/OpenJDK25U-jdk_x64_linux_hotspot_25.0.3_9.tar.gz"
+sha256 = "69264a7a211bf5029830d07bc3370f879769d62ebc5b5488e90c9343a2da0e1f"
+
+# Android SDK packages for every project in projects.toml. Verified against
+# the sha1 in https://dl.google.com/android/repository/repository2-3.xml.
+# `package` is the SDK path that AGP asks for.
+[[sdk]]
+package = "platforms;android-37.1"
+url = "https://dl.google.com/android/repository/platform-37.1_r01.zip"
+sha256 = "cadf0a541847820ea3d8ffc5c192562a18376cf9ba510bf9659c772f9a442184"
+
+[[sdk]]
+package = "build-tools;36.0.0"
+url = "https://dl.google.com/android/repository/build-tools_r36_linux.zip"
+sha256 = "5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b"
+
+[[sdk]]
+package = "build-tools;37.0.0"
+url = "https://dl.google.com/android/repository/build-tools_r37_linux.zip"
+sha256 = "01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060"
+
+# Arch Linux packages of the guest root filesystem. They come from the core and
+# extra repositories at the host's mirrors, and their signatures are checked
+# with the host's keyring. The rest of the host's pacman configuration is not
+# used.
+[rootfs]
+packages = [
+    "filesystem",
+    "glibc",
+    "gcc-libs",
+    "bash",
+    "coreutils",
+    "findutils",
+    "sed",
+    "grep",
+    "python",
+    "ca-certificates",
+]

@@ -1,0 +1,8 @@
+# npm tarballs that a trusted yarn.lock lists without an integrity hash. Yarn 1
+# writes none for a package from GitHub: https://github.com/yarnpkg/yarn/issues/8690
+# depfilter.py accepts such a tarball only when its sha512 is pinned here.
+# Format: <resolved URL without #fragment> <sha512 in hex>
+
+# Kotlin Gradle plugin 2.5.0 (yarn.lock embedded in the plugin jar): karma@github:Kotlin/karma#6.4.5.
+# Hash of the tarball as downloaded on 2026-11-02 and again on 2026-11-26: both copies were identical.
+https://codeload.github.com/Kotlin/karma/tar.gz/239a8fc984584f0d96b1dd750e7a5e2c79da93a6 a270971708c66d971605b8bec5a0f556878fd59d71e07af1dc9f4e2e24865d171a505b78f1f43a87ef80085c6b20f933d0791e35d3df72e3cb43613a5ce4715f

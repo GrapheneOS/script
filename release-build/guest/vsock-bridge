@@ -1,0 +1,64 @@
+#!/usr/bin/python3 -I
+"""Forward the fetch VM's TCP connections to its proxy port to the host over vsock.
+
+Java, Python and Yarn in the fetch VM use a port of 127.0.0.1 as their HTTPS
+proxy, because none of them can use vsock. init listens on that port, starts
+this as an unprivileged user and passes it the listening socket. Each
+connection goes on to a vsock port of the host, where the host's proxy decides
+what it may reach.
+"""
+
+import argparse
+import socket
+import sys
+import threading
+
+BUFFER = 1 << 16
+
+
+def log(message):
+    print(f"vsock-bridge: {message}", file=sys.stderr, flush=True)
+
+
+def pipe(source, target):
+    """Copy until source ends, then end target's side; on an error, end both sockets."""
+    try:
+        while data := source.recv(BUFFER):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        for sock in (source, target):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def forward(client, host_port):
+    with client:
+        try:
+            upstream = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            upstream.connect((socket.VMADDR_CID_HOST, host_port))
+        except OSError as e:
+            log(f"cannot connect to the host: {e}")
+            return
+        with upstream:
+            down = threading.Thread(target=pipe, args=(upstream, client), daemon=True)
+            down.start()
+            pipe(client, upstream)
+            down.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--fd", type=int, required=True, help="listening TCP socket")
+    parser.add_argument("--host-port", type=int, required=True, help="vsock port of the host's proxy")
+    args = parser.parse_args()
+    listener = socket.socket(fileno=args.fd)
+    while True:
+        client, _ = listener.accept()
+        threading.Thread(target=forward, args=(client, args.host_port), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()
