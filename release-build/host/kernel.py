@@ -37,6 +37,16 @@ def ignored_lines(wanted, config):
     return ignored
 
 
+def unnamed_mitigations(wanted, config):
+    """The CPU mitigations that are off in config although wanted does not say so.
+
+    allnoconfig turns off every option that wanted leaves out, and stable
+    kernels add mitigations: 6.12.37 added CONFIG_MITIGATION_TSA.
+    """
+    off = [line for line in config.splitlines() if line.startswith("# CONFIG_MITIGATION_")]
+    return [line for line in off if line not in wanted.splitlines()]
+
+
 def vmlinux(cache, toolchain):
     """Return the path of the guest kernel, building it if it is not cached."""
     spec = toolchain["kernel"]
@@ -66,9 +76,11 @@ def vmlinux(cache, toolchain):
             output = {"stdout": build_log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
             run([*command, "env", *KCONFIG_ENV, "make", "allnoconfig"], **output)
             with open(os.path.join(tree, top, ".config")) as f:
-                ignored = ignored_lines(wanted, f.read())
-            if ignored:
+                config = f.read()
+            if ignored := ignored_lines(wanted, config):
                 raise Error(f"the guest kernel does not follow {CONFIG}: {', '.join(ignored)}")
+            if unnamed := unnamed_mitigations(wanted, config):
+                raise Error(f"{CONFIG} does not mention these mitigations of the kernel: {', '.join(unnamed)}")
             run([*command, "make", f"-j{jobs}", "vmlinux"], **output)
         result = os.path.join(work, "result")
         os.mkdir(result)

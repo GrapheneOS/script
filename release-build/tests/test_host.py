@@ -617,6 +617,33 @@ def test_ignored_kernel_options():
     assert kernel.ignored_lines("\n".join(wrong), config) == wrong
 
 
+def test_kernel_is_built_from_its_config(tmp_path, monkeypatch):
+    # Stands in for the kernel: vmlinux is the config that it was built with.
+    (tmp_path / "linux").mkdir()
+    (tmp_path / "linux/Makefile").write_text(
+        "allnoconfig:\n\tsed -e '/IGNORED/d' -e 's/^# new$$/# CONFIG_MITIGATION_NEW is not set/' $(KCONFIG_ALLCONFIG) > .config\n"
+        "vmlinux:\n\tcp .config vmlinux\n"
+    )
+    with tarfile.open(tmp_path / "linux.tar", "w") as tar:
+        tar.add(tmp_path / "linux", "linux")
+    config = tmp_path / "guest.config"
+    monkeypatch.setattr(kernel, "CONFIG", str(config))
+    monkeypatch.setattr(kernel.downloads, "fetch", lambda cache, url, sha256: str(tmp_path / "linux.tar"))
+    monkeypatch.setattr(kernel.sandbox, "bwrap", lambda binds, env, chdir: ["env", "-C", binds[0][1]])
+
+    def build(text):
+        config.write_text(text)
+        return Path(kernel.vmlinux(tmp_path / "cache", {"kernel": {"url": "", "sha256": ""}})).read_text()
+
+    for text in ("CONFIG_SMP=y\n", "CONFIG_SMP=y\nCONFIG_PCI=y\n"):
+        assert build(text) == text
+    with pytest.raises(Error, match="does not follow .*: CONFIG_IGNORED=y"):
+        build("CONFIG_IGNORED=y\n")
+    with pytest.raises(Error, match="does not mention .*: # CONFIG_MITIGATION_NEW is not set"):
+        build("# new\n")
+    assert len([path for path in (tmp_path / "cache/kernel").iterdir() if path.is_dir()]) == 2
+
+
 def test_guest_kernel_config():
     lines = Path(kernel.CONFIG).read_text().splitlines()
 
