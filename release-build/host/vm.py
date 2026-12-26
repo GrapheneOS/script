@@ -27,7 +27,6 @@ EXTRA_TASKS = 64
 # Firecracker adds root=/dev/vda and the virtio devices itself.
 BOOT_ARGS = (
     "console=ttyS0 reboot=k panic=-1 quiet"
-    " i8042.noaux i8042.nomux i8042.dumbkbd"
     " rootfstype=ext4 init=/init"
 )
 

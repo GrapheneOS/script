@@ -57,13 +57,8 @@ PLAIN_ENV = {"PATH": "/usr/bin", "LANG": "C.UTF-8"}
 FILTER_DIR = "/work/filter"
 DEPS = f"{FILTER_DIR}/deps"
 
-# Parts of the kernel that no step needs and that exploits often use. The
-# values cannot be changed back without root.
+# Hide the kernel's log and addresses from the build.
 SYSCTLS = {
-    "user/max_user_namespaces": "0",
-    "kernel/io_uring_disabled": "2",
-    "kernel/modules_disabled": "1",
-    "kernel/kexec_load_disabled": "1",
     "kernel/dmesg_restrict": "1",
     "kernel/kptr_restrict": "2",
 }

@@ -57,7 +57,8 @@ Builds run only on x86_64 Arch Linux and need:
 
 ## How it works
 
-1. The host prepares Firecracker, a guest kernel, a root file system of Arch
+1. The host prepares Firecracker, a minimal guest kernel
+   ([kernel/guest.config](kernel/guest.config)), a root file system of Arch
    packages and an image with the JDK and the Android SDK, and keeps them in
    the cache. [toolchain.toml](toolchain.toml) pins the downloads by sha256;
    the host's pacman keyring checks the Arch packages.

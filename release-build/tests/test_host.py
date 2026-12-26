@@ -21,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from host import cache, common, downloads, images, network, sandbox, sdk, steps, unpack, vm
+from host import cache, common, downloads, images, kernel, network, sandbox, sdk, steps, unpack, vm
 from host.common import Error
 
 HOST = Path(network.__file__).resolve().parent
@@ -603,6 +603,26 @@ def test_job_image_has_readable_scripts_and_the_revision(tmp_path, project, monk
     assert scripts == dict.fromkeys(images.GUEST_FILES, 0o644)
     assert (tmp_path / "job/src/file").read_text() == "text"
     assert (tmp_path / "job/src/.git/HEAD").read_text() == f"{commit}\n"
+
+
+# kernel
+
+
+def test_ignored_kernel_options():
+    config = "CONFIG_SMP=y\nCONFIG_NR_CPUS=32\n# CONFIG_KEYS is not set\nCONFIG_MODULES=y\n"
+
+    assert kernel.ignored_lines("# Speed.\n\nCONFIG_SMP=y\nCONFIG_NR_CPUS=32\n", config) == []
+    assert kernel.ignored_lines("# CONFIG_KEYS is not set\n# CONFIG_KEXEC is not set\n", config) == []
+    wrong = ["CONFIG_NR_CPUS=64", "CONFIG_KEYS=y", "CONFIG_GONE=y", "# CONFIG_MODULES is not set"]
+    assert kernel.ignored_lines("\n".join(wrong), config) == wrong
+
+
+def test_guest_kernel_config():
+    lines = Path(kernel.CONFIG).read_text().splitlines()
+
+    assert f"CONFIG_NR_CPUS={vm.MAX_VCPUS}" in lines
+    for name in ["BPF_SYSCALL", "IO_URING", "KEXEC", "KEXEC_FILE", "MODULES", "USER_NS"]:
+        assert f"# CONFIG_{name} is not set" in lines
 
 
 # vm

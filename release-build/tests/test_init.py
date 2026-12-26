@@ -194,7 +194,7 @@ def test_harden_sets_every_sysctl_and_fails_on_a_missing_one(init, tmp_path):
 
     assert {name: (tmp_path / name).read_text() for name in init.SYSCTLS} == init.SYSCTLS
 
-    (tmp_path / "kernel/io_uring_disabled").unlink()
+    (tmp_path / "kernel/kptr_restrict").unlink()
     with pytest.raises(FileNotFoundError):
         init.harden(tmp_path)
 

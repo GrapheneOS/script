@@ -17,12 +17,6 @@ binary = "release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64"
 url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz"
 sha256 = "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c"
 
-# Firecracker's own config for this kernel series. Firecracker publishes no hash
-# of it: compare the file with the one in a git checkout of the release tag.
-[kernel.config]
-url = "https://raw.githubusercontent.com/firecracker-microvm/firecracker/v1.18.0/resources/guest_configs/microvm-kernel-ci-x86_64-6.18.config"
-sha256 = "ba22401a0c7292a4c024ebcd10a562d4a1f1bfd2faed671406d3b159c0cf5215"
-
 # Verified with the .sig file: signed by Adoptium
 # (3B04D753C9050D9A5D343F39843C48A565F8F04B).
 [jdk]
