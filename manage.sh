@@ -55,16 +55,19 @@ for repo in ${independent[@]}; do
 
     cd $repo
     if [[ $repo = kernel_pixel_6.18_muzel ]]; then
+        suffix=-muzel
         git checkout 17-qpr2-muzel
     elif [[ $repo = kernel_pixel_6.18_spacecraft ]]; then
+        suffix=-spacecraft
         git checkout 17-qpr2-spacecraft
     else
-        git checkout $branch
+        suffix=
     fi
+    git checkout $branch$suffix
 
     if [[ $action == delete ]]; then
-        git tag -d $tag_name || true
-        git push origin --delete $tag_name || true
+        git tag -d $tag_name$suffix || true
+        git push origin --delete $tag_name$suffix || true
     elif [[ $action == release ]]; then
         if [[ $repo == @(kernel_manifest-6.18|platform_manifest) ]]; then
             git checkout -B tmp
@@ -72,8 +75,8 @@ for repo in ${independent[@]}; do
             git commit default.xml -m $tag_name
             git push -fu origin tmp
         else
-            git tag -s $tag_name -m $tag_name
-            git push origin $tag_name
+            git tag -s $tag_name$suffix -m $tag_name$suffix
+            git push origin $tag_name$suffix
         fi
     elif [[ $action == push ]]; then
         git push
