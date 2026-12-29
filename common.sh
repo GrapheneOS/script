@@ -122,6 +122,8 @@ readonly independent=(
     kernel_common-6.18
     kernel_manifest-6.18
     kernel_pixel_6.1
+    kernel_pixel_6.18
+    kernel_pixel_6.18_stallion
     kernel_pixel_6.18_muzel
     kernel_pixel_6.18_spacecraft
     kernel_prebuilts_6.18_arm64

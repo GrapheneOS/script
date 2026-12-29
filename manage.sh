@@ -54,7 +54,10 @@ for repo in ${independent[@]}; do
     echo -e "\n>>> $(tput setaf 3)Handling $repo$(tput sgr0)"
 
     cd $repo
-    if [[ $repo = kernel_pixel_6.18_muzel ]]; then
+    if [[ $repo = kernel_pixel_6.18_stallion ]]; then
+        suffix=-stallion
+        git checkout 17-qpr2-stallion
+    elif [[ $repo = kernel_pixel_6.18_muzel ]]; then
         suffix=-muzel
         git checkout 17-qpr2-muzel
     elif [[ $repo = kernel_pixel_6.18_spacecraft ]]; then
@@ -81,7 +84,7 @@ for repo in ${independent[@]}; do
     elif [[ $action == push ]]; then
         git push
     elif [[ $action == default ]]; then
-        if [[ $repo != @(hardened_malloc|kernel_pixel_6.1|kernel_pixel_6.18_muzel|kernel_pixel_6.18_spacecraft|platform_external_SpeechServices|platform_external_vanadium) ]]; then
+        if [[ $repo != @(hardened_malloc|kernel_pixel_6.1|kernel_pixel_6.18|kernel_pixel_6.18_stallion|kernel_pixel_6.18_muzel|kernel_pixel_6.18_spacecraft|platform_external_SpeechServices|platform_external_vanadium) ]]; then
             gh repo edit GrapheneOS/$repo --default-branch $branch
         fi
     fi
