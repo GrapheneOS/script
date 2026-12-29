@@ -57,4 +57,16 @@ packages = [
     "grep",
     "python",
     "ca-certificates",
+    # For grapheneos.org.
+    "brotli",
+    "curl",
+    "libxml2",
+    "moreutils",
+    "nodejs",
+    "npm",
+    "openssl",
+    "parallel",
+    "util-linux",
+    "yajl",
+    "zopfli",
 ]

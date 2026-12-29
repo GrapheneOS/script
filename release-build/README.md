@@ -1,10 +1,10 @@
 # Release builds
 
-[build](build) makes a release of an app in two Firecracker VMs, as your
-own user, without root. The code that runs during the build, such as Gradle
-plugins, dependencies and npm packages, cannot reach the files of the host.
-The VM that makes the release has no network and uses only the dependencies
-that the project's source pins by hash.
+[build](build) makes a release of an app, or of the grapheneos.org web site, in
+two Firecracker VMs, as your own user, without root. The code that runs during
+the build, such as Gradle plugins, dependencies and npm packages, cannot reach
+the files of the host. The VM that makes the release has no network and uses
+only the dependencies that the project's source pins by hash.
 
 ## Building a release
 
@@ -12,10 +12,10 @@ that the project's source pins by hash.
 release-build/build ~/src/Backup 1.2.3
 ```
 
-The first argument is a git checkout of the app, whose directory name selects
-its entry in [projects.toml](projects.toml). The second is any tag, branch or
-commit in it. Uncommitted changes, untracked files, submodules and the content
-of Git LFS files are not part of the build.
+The first argument is a git checkout of the project, whose directory name
+selects its entry in [projects.toml](projects.toml). The second is any tag,
+branch or commit in it. Uncommitted changes, untracked files, submodules and
+the content of Git LFS files are not part of the build.
 
 The outputs go to a new directory, by default `./<project>-<rev>`. The build
 prints the commit it built and the sha256 of each output file. It does not
@@ -24,8 +24,27 @@ is not signed.
 
 A release of Backup takes 5 to 10 minutes. It downloads about 860 MB of
 dependencies, because no build keeps them for the next one. The first build
-takes several minutes more, because it downloads another 570 MB and builds the
+takes several minutes more, because it downloads another 650 MB and builds the
 guest kernel. `build --help` lists the options.
+
+## Building the web site
+
+```sh
+rm -rf ~/grapheneos.org-build
+release-build/build ~/src/grapheneos.org main --out ~/grapheneos.org-build
+(cd ~/src/grapheneos.org && ./deploy-static ~/grapheneos.org-build)
+```
+
+`deploy-static` uploads the build and needs the SSH keys, so it runs on the
+host. It takes the nginx configuration and `mirrors` from the checkout, so have
+the same commit checked out, without uncommitted changes.
+
+The site shows the numbers of the current OS releases. The host downloads them
+for each build and keeps them in `os-releases.txt` with the outputs, so build
+the site again after an OS release.
+
+A malicious package that the lock files pin cannot reach the SSH keys, but it
+can still change every file of the site.
 
 ## Requirements
 
@@ -73,6 +92,10 @@ Builds run only on x86_64 Arch Linux and need:
    [guest/depfilter.py](guest/depfilter.py) keeps only the downloads whose
    hash the source pins and drops everything else. Then Gradle runs the same
    tasks offline with strict dependency verification.
+
+   For a project without Gradle, both VMs run its setup script instead, and the
+   build VM then runs its build script. The hashes are those in
+   `package-lock.json` and `requirements.txt`.
 4. The host unpacks the outputs that [projects.toml](projects.toml) lists. It
    accepts only regular files and directories with plain names.
 
@@ -94,13 +117,14 @@ the result.
 
 ## Adding a project
 
-The project needs:
+A project with Gradle needs:
 
 - to build with the JDK that [toolchain.toml](toolchain.toml) pins, now 25. The
   VMs have no other one, and Gradle does not download any there;
 - dependency verification enabled, with a sha256 or sha512 in
   `gradle/verification-metadata.xml` for every artifact that the release
-  tasks use. [scripts/README.md](../scripts/README.md) says how to generate it;
+  tasks use. [scripts/README.md](https://github.com/GrapheneOS/app-docs/blob/main/scripts/README.md)
+  in app-docs says how to generate it;
 - `distributionSha256Sum` in `gradle/wrapper/gradle-wrapper.properties`;
 - for Kotlin/Wasm or Kotlin/JS, its `yarn.lock` in `kotlin-js-store`. If an
   entry has no integrity hash, add one to
@@ -109,6 +133,15 @@ The project needs:
   the NDK if it sets `ndkVersion`. AGP does not download SDK packages in the
   VMs. Without the NDK it cannot build C or C++ code, and packs prebuilt
   native libraries unstripped with only a warning.
+
+A project without Gradle needs:
+
+- a `package-lock.json` whose packages all come from registry.npmjs.org;
+- a `requirements.txt` with the sha256 of every wheel;
+- a setup script that installs both, and a build script that makes the outputs
+  and downloads nothing;
+- the programs that these scripts run in the packages of
+  [toolchain.toml](toolchain.toml).
 
 Add an entry for it to [projects.toml](projects.toml) and run a build. If the
 fetch step fails because the proxy denied a host, the build prints its name.

@@ -21,3 +21,8 @@ plugins-artifacts.gradle.org
 nodejs.org
 registry.yarnpkg.com
 codeload.github.com
+
+# npm and Python packages of projects without Gradle.
+registry.npmjs.org
+pypi.org
+files.pythonhosted.org

@@ -323,3 +323,77 @@ def test_yarn_mirror_names(url, name):
 def test_rejects_unsafe_components(value):
     with pytest.raises(depfilter.FilterError):
         depfilter.safe_component(value, "test")
+
+
+# package-lock.json and requirements.txt
+
+
+def wheel(name="lib_x-1.0", tags=("cp314-cp314-manylinux2014_x86_64", "cp314-cp314-manylinux_2_17_x86_64")):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(f"{name}.dist-info/WHEEL", "Wheel-Version: 1.0\n" + "".join(f"Tag: {tag}\n" for tag in tags))
+    return buf.getvalue()
+
+
+def run_packages(tmp_path, packages, requirements, fetched):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/package-lock.json").write_text(json.dumps({"packages": {"": {"name": "site"}} | packages}))
+    (tmp_path / "src/requirements.txt").write_text(requirements)
+    write_input(tmp_path / "in.tar", fetched)
+    out = tmp_path / "out"
+    code = depfilter.main([
+        "--source", str(tmp_path / "src"), "--input", str(tmp_path / "in.tar"), "--output", str(out), "--pins", "packages",
+    ])
+    return code, out
+
+
+def npm_package(path, data, **fields):
+    return {"resolved": f"https://registry.npmjs.org/{path}", "integrity": integrity(data)} | fields
+
+
+def test_packages_are_accepted_by_hash_only(tmp_path, capsys):
+    good = wheel()
+    code, out = run_packages(
+        tmp_path,
+        {
+            "node_modules/@s/a": npm_package("@s/a/-/a-1.tgz", b"a"),
+            "node_modules/b": npm_package("b/-/b-1.tgz", b"b"),
+            "node_modules/mac": npm_package("mac/-/mac-1.tgz", b"mac", optional=True),
+        },
+        f"lib-x==1.0 \\\n    --hash=sha256:{sha(b'other platform', 'sha256')} \\\n    --hash=sha256:{sha(good, 'sha256')}\n"
+        f"# --hash=sha256:{sha(b'comment', 'sha256')}\n",
+        [("x/1", b"a"), ("x/2", b"tampered b"), ("x/3", good), ("x/4", wheel("evil-1.0")), ("x/5", b"comment")],
+    )
+
+    assert code == 0
+    assert (out / "npm-registry/@s/a/-/a-1.tgz").read_bytes() == b"a"
+    name = "lib_x-1.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+    assert (out / "wheels" / name).read_bytes() == good
+    assert files(out) == [
+        "npm-registry/@s/a/-/a-1.tgz", f"python/sha256-{sha(good, 'sha256')}", f"wheels/{name}",
+    ]
+    err = capsys.readouterr().err
+    assert "accepted 1 npm tarballs and 1 Python wheels; dropped 3 files" in err
+    assert "warning: npm: 1 of 2 tarballs" in err
+
+
+@pytest.mark.parametrize("package", [
+    {"resolved": "https://registry.npmjs.org/a/-/a-1.tgz"},
+    {"resolved": "git+ssh://git@github.com/a/a.git#1", "integrity": integrity(b"a")},
+    {"integrity": integrity(b"a")},
+])
+def test_package_without_hash_or_registry_is_not_accepted(tmp_path, capsys, package):
+    code, out = run_packages(tmp_path, {"node_modules/a": package}, "", [("a", b"a")])
+    assert code == 0 and files(out) == []
+    assert "has no hash or no address in https://registry.npmjs.org/ for node_modules/a" in capsys.readouterr().err
+
+
+def test_lock_file_cannot_place_a_tarball_elsewhere(tmp_path):
+    code, _ = run_packages(tmp_path, {"node_modules/a": npm_package("../../a.tgz", b"a")}, "", [("a", b"a")])
+    assert code == 1 and not (tmp_path / "a.tgz").exists()
+
+
+@pytest.mark.parametrize("data", [b"not a zip", wheel(tags=()), wheel(tags=("py3-none",)), wheel(name="a/b-1")])
+def test_pinned_file_that_is_not_a_wheel(tmp_path, capsys, data):
+    code, _ = run_packages(tmp_path, {}, f"a==1 --hash=sha256:{sha(data, 'sha256')}", [("a", data)])
+    assert code == 1 and "is not a wheel" in capsys.readouterr().err

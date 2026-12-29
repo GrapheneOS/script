@@ -11,20 +11,27 @@ build: run the same tasks offline with only the files that depfilter.py
        archive. The guest's init has already run the filter, as another
        user, so this step never sees the archive itself.
 
+A project without Gradle has two scripts instead of tasks: fetch runs the
+setup script, which installs npm and Python packages, and packs the caches of
+npm and pip. build runs the setup script offline, then the build script.
+
 Both steps write their archive as a stream, so --out can be a raw disk.
 The guest provides HOME (fresh and writable), JAVA_HOME and ANDROID_HOME.
 """
 
 import argparse
 import contextlib
+import functools
 import glob
 import hashlib
+import http.server
 import importlib.util
 import os
 import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import urllib.parse
 import urllib.request
 import zipfile
@@ -124,20 +131,47 @@ def download_distribution(src):
     return path
 
 
+def run_script(script, src, env):
+    """Run a script of the project, in the project and with the provided JDK on its PATH."""
+    log(f"running {script}")
+    path = os.path.join(os.environ["JAVA_HOME"], "bin") + ":" + os.environ["PATH"]
+    subprocess.run([os.path.join(src, script)], cwd=src, env={**os.environ, **env, "PATH": path}, check=True)
+
+
+# Requests that have nothing to do with the installation.
+NPM_ENV = {"npm_config_audit": "false", "npm_config_fund": "false", "npm_config_update_notifier": "false"}
+
+
 def fetch(args):
     use_proxy(args.proxy)
+    if args.setup_script:
+        run_script(args.setup_script, args.src, NPM_ENV)
+        # Both caches keep every download as a file with the content that the server sent.
+        pack_downloads(args.out, [
+            (os.path.join(home(), ".npm", "_cacache", "content-v2"), lambda name: True),
+            (os.path.join(home(), ".cache", "pip", "http-v2"), lambda name: name.endswith(".body")),
+        ])
+    else:
+        fetch_gradle(args)
+
+
+def fetch_gradle(args):
     distribution = download_distribution(args.src)
     gradle = extract_distribution(distribution)
     gradle_home, env = prepare_gradle_home(args.proxy)
     run_gradle([gradle], args.src, args.task, env)
 
-    roots = [
+    pack_downloads(args.out, [
         (os.path.dirname(distribution), lambda name: True),
         (os.path.join(gradle_home, "caches", "modules-2", "files-2.1"), lambda name: True),
         (os.path.join(home(), ".cache", "yarn"), lambda name: name == ".yarn-tarball.tgz"),
-    ]
+    ])
+
+
+def pack_downloads(out, roots):
+    """Pack the files under each (directory, function that accepts a file name) of roots."""
     count = 0
-    with write_archive(args.out) as tar:
+    with write_archive(out) as tar:
         for root, wanted in roots:
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames.sort()
@@ -146,7 +180,7 @@ def fetch(args):
                     if wanted(filename) and stat.S_ISREG(os.lstat(path).st_mode):
                         tar.add(path, arcname=os.path.relpath(path, home()), recursive=False)
                         count += 1
-    log(f"packed {count} files into {args.out}")
+    log(f"packed {count} files into {out}")
 
 
 @contextlib.contextmanager
@@ -195,6 +229,44 @@ def pack_output(tar, path, name):
 
 
 def build(args):
+    if args.setup_script:
+        build_packages(args)
+    else:
+        build_gradle(args)
+    collect_outputs(args)
+
+
+@contextlib.contextmanager
+def npm_registry(directory):
+    """Serve the tarballs in directory as an npm registry on loopback, and give its URL.
+
+    npm ci with a lock file asks a registry for nothing but tarballs, and checks
+    each against the lock file.
+    """
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_request(self, code="-", size="-"):
+            pass
+
+    handler = functools.partial(Handler, directory=directory)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/"
+        finally:
+            server.shutdown()
+
+
+def build_packages(args):
+    with npm_registry(os.path.join(args.deps, "npm-registry")) as registry:
+        run_script(args.setup_script, args.src, NPM_ENV | {
+            "npm_config_registry": registry,
+            "PIP_NO_INDEX": "1",
+            "PIP_FIND_LINKS": os.path.join(args.deps, "wheels"),
+        })
+    run_script(args.build_script, args.src, {"RELEASES_BASE": f"file://{args.releases}"} if args.releases else {})
+
+
+def build_gradle(args):
     zips = glob.glob(os.path.join(args.deps, "gradle", "*.zip"))
     if len(zips) != 1:
         raise SystemExit(f"release-step: expected one Gradle distribution, found {zips}")
@@ -211,6 +283,8 @@ def build(args):
         env,
     )
 
+
+def collect_outputs(args):
     outputs = {}
     for pattern in args.collect:
         matches = sorted(glob.glob(os.path.join(args.src, pattern)))
@@ -227,6 +301,12 @@ def build(args):
             log(f"collected {os.path.relpath(path, args.src)}")
 
 
+def add_what_to_run(parser):
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--task", action="append", help="Gradle task")
+    group.add_argument("--setup-script", help="script of a project without Gradle that installs its packages")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     steps = parser.add_subparsers(dest="step", required=True)
@@ -235,18 +315,22 @@ def main():
     fetch_parser.add_argument("--src", required=True)
     fetch_parser.add_argument("--out", required=True, help="tar archive (file or block device)")
     fetch_parser.add_argument("--proxy", required=True, help="HOST:PORT of the HTTPS proxy to use")
-    fetch_parser.add_argument("--task", action="append", required=True)
+    add_what_to_run(fetch_parser)
 
     build_parser = steps.add_parser("build")
     build_parser.add_argument("--src", required=True)
     build_parser.add_argument("--deps", required=True, help="directory of the files that depfilter.py accepted")
     build_parser.add_argument("--out", required=True, help="tar archive (file or block device)")
-    build_parser.add_argument("--task", action="append", required=True)
+    add_what_to_run(build_parser)
+    build_parser.add_argument("--build-script", help="script that makes the outputs after --setup-script")
+    build_parser.add_argument("--releases", help="directory of the OS release numbers, for the build script")
     build_parser.add_argument(
         "--collect", action="append", required=True, help="glob relative to --src"
     )
 
     args = parser.parse_args()
+    if args.step == "build" and bool(args.setup_script) != bool(args.build_script):
+        parser.error("--setup-script and --build-script belong together")
     try:
         {"fetch": fetch, "build": build}[args.step](args)
     except subprocess.CalledProcessError as e:

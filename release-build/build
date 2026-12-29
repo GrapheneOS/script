@@ -1,14 +1,14 @@
 #!/usr/bin/python3 -I
-"""Build a release of an app in two Firecracker VMs, without root.
+"""Build a release of an app or the web site in two Firecracker VMs, without root.
 
     release-build/build [--out DIR] PROJECT REV
 
-The fetch VM runs the release tasks with a fresh Gradle home and downloads
-what they need through a proxy that allows only the hosts in
-allowed-hosts.txt. The build VM has no network: it keeps only the downloads
-that match the hashes pinned in the project's source, and runs the same tasks
-offline. The outputs, which are not signed, go to DIR, by default
-./<project>-<rev>.
+The fetch VM runs the release tasks with a fresh Gradle home, or the setup
+script of a project without Gradle, and downloads what they need through a
+proxy that allows only the hosts in allowed-hosts.txt. The build VM has no
+network: it keeps only the downloads that match the hashes pinned in the
+project's source, and makes the release from them. The outputs, which are not
+signed, go to DIR, by default ./<project>-<rev>.
 
 PROJECT is a git checkout; its directory name selects its entry in
 projects.toml. REV is any tag, branch or commit in it.
@@ -27,8 +27,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from host import cache as cachedir
-from host import network, steps, unpack, vm
+from host import network, releases, steps, unpack, vm
 from host.common import Error, default_cache_dir, file_sha256, load_toml, log
+
+# In the output directory: the metadata of the OS releases that the build used.
+RELEASES_FILE = "os-releases.txt"
 
 
 class Stopped(BaseException):
@@ -75,12 +78,20 @@ def new_run_dir(cache):
     raise Error(f"cannot make a run directory in {runs}")
 
 
-def publish(disk, out, patterns):
-    """Unpack the build step's output disk, which holds what patterns match, into the new directory out."""
+def publish(disk, out, patterns, metadata=None):
+    """Unpack the build step's output disk, which holds what patterns match, into the new directory out.
+
+    metadata is what releases.fetch returned. It is kept with the outputs,
+    because they depend on it and not only on the commit.
+    """
     work = tempfile.mkdtemp(dir=os.path.dirname(out), prefix=f".{os.path.basename(out)}.", suffix=".partial")
     try:
         staged = os.path.join(work, "out")
         names = unpack.extract(disk, staged, patterns, max_bytes=steps.OUTPUT_SIZE["build"])
+        if metadata is not None:
+            with open(os.path.join(staged, RELEASES_FILE), "x") as f:
+                f.writelines(metadata.values())
+            names.append(RELEASES_FILE)
         if os.path.lexists(out):
             raise Error(f"{out} appeared during the build")
         os.rename(staged, out)
@@ -95,9 +106,11 @@ def build(args):
     projects = load_toml("projects.toml")
     if name not in projects:
         raise Error(f"projects.toml has no entry for {name}")
-    steps.check_config(name, projects[name])
+    config = projects[name]
+    steps.check_config(name, config)
     commit = steps.resolve_commit(project, args.rev)
-    steps.check_source(project, commit)
+    steps.check_source(project, commit, config)
+    devices = releases.devices(project, commit, config["devices"]) if "devices" in config else None
     out = os.path.abspath(args.out) if args.out else default_out(name, args.rev)
     if os.path.lexists(out):
         raise Error(f"{out} already exists")
@@ -114,12 +127,13 @@ def build(args):
         run_dir = new_run_dir(cache)
         log(f"building {name} {args.rev}, commit {commit}; logs in {run_dir}")
         started = time.monotonic()
-        common = dict(run_dir=run_dir, project=project, commit=commit, config=projects[name])
+        common = dict(run_dir=run_dir, project=project, commit=commit, config=config)
         try:
+            metadata = releases.fetch(devices) if devices else None
             with network.Proxy(run_dir) as proxy:
                 fetched = steps.run_step(machine, "fetch", vsock_dir=proxy.net_dir, **common)
-            built = steps.run_step(machine, "build", input_disk=fetched, **common)
-            names = publish(built, out, projects[name]["collect"])
+            built = steps.run_step(machine, "build", input_disk=fetched, releases=metadata, **common)
+            names = publish(built, out, config["collect"], metadata)
         finally:
             cachedir.remove_disks(run_dir)
 
@@ -136,7 +150,7 @@ def main():
         description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__.split("\n\n", 2)[2],
     )
-    parser.add_argument("project", metavar="PROJECT", help="git checkout of the app")
+    parser.add_argument("project", metavar="PROJECT", help="git checkout of the project")
     parser.add_argument("rev", metavar="REV", help="tag, branch or commit to build")
     parser.add_argument("--out", metavar="DIR", help="new directory for the outputs (default: ./<project>-<rev>)")
     parser.add_argument("--cache", metavar="DIR", default=default_cache_dir(),

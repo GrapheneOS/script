@@ -232,8 +232,8 @@ def _read_blob(objects, oid):
     return data[:-1]
 
 
-def job_image(image, project, commit, job):
-    """Make the job disk: job.json, the guest scripts and the project source."""
+def job_image(image, project, commit, job, releases=None):
+    """Make the job disk: job.json, the guest scripts, the project source and the files of releases, by name."""
     work = tempfile.mkdtemp(dir=os.path.dirname(image), prefix="job.")
     try:
         tree = os.path.join(work, "tree")
@@ -243,6 +243,11 @@ def job_image(image, project, commit, job):
             shutil.copyfile(os.path.join(GUEST_DIR, name), os.path.join(tree, "guest", name))
         with open(os.path.join(tree, "job.json"), "w") as f:
             json.dump(job, f, indent=2)
+        if releases is not None:
+            os.mkdir(os.path.join(tree, "releases"))
+            for name, text in releases.items():
+                with open(os.path.join(tree, "releases", name), "w") as f:
+                    f.write(text)
         source = os.path.join(tree, "src")
         export_source(project, commit, source)
         # AGP writes the revision that it finds here into the APK, as it does in a git checkout.

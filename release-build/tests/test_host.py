@@ -21,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from host import cache, common, downloads, images, kernel, network, sandbox, sdk, steps, unpack, vm
+from host import cache, common, downloads, images, kernel, network, releases, sandbox, sdk, steps, unpack, vm
 from host.common import Error
 
 HOST = Path(network.__file__).resolve().parent
@@ -95,6 +95,8 @@ def test_unpack_extracts_files_and_directories(tmp_path):
     ".git",
     "web/.git",
     "web/.htaccess",
+    "web/.well-known.",
+    "web/.well-known2",
     "-rf",
     "web/--help",
     # vim runs the rest of such a name as a command, 7z reads a list of files from it.
@@ -124,6 +126,7 @@ def test_unpack_rejects_bad_names(tmp_path, name):
     "libc++",
     "vendors-node_modules_@js-joda_core.js",
     "head.js",
+    ".well-known",
     "HEAD2",
     "ahead",
 ])
@@ -594,7 +597,7 @@ def test_job_image_has_readable_scripts_and_the_revision(tmp_path, project, monk
     monkeypatch.setattr(images, "mkfs", lambda tree, image, userns: shutil.copytree(tree, image))
     umask = os.umask(0o022)  # as in build
     try:
-        images.job_image(str(tmp_path / "job"), str(root), commit, {"step": "fetch"})
+        images.job_image(str(tmp_path / "job"), str(root), commit, {"step": "fetch"}, {"tokay-beta": "1\n"})
     finally:
         os.umask(umask)
 
@@ -602,6 +605,7 @@ def test_job_image_has_readable_scripts_and_the_revision(tmp_path, project, monk
     scripts = {path.name: stat.S_IMODE(path.stat().st_mode) for path in (tmp_path / "job/guest").iterdir()}
     assert scripts == dict.fromkeys(images.GUEST_FILES, 0o644)
     assert (tmp_path / "job/src/file").read_text() == "text"
+    assert (tmp_path / "job/releases/tokay-beta").read_text() == "1\n"
     assert (tmp_path / "job/src/.git/HEAD").read_text() == f"{commit}\n"
 
 
@@ -888,9 +892,72 @@ def test_check_source_needs_the_files_with_the_hashes(project, directory):
     (path / "gradle/wrapper/gradle-wrapper.properties").touch()
     commit = commit_all(git)
     (path / "gradle/verification-metadata.xml").touch()
-    steps.check_source(path, commit_all(git))
+    config = {"tasks": [":app:assembleRelease"]}
+    steps.check_source(path, commit_all(git), config)
     with pytest.raises(Error, match="has no gradle/verification-metadata.xml"):
-        steps.check_source(path, commit)
+        steps.check_source(path, commit, config)
+
+
+SITE = {"setup": "setup", "build": "process", "devices": "devices", "collect": ["static-tmp"]}
+
+
+@pytest.mark.parametrize("missing", ["package-lock.json", "requirements.txt", "setup", "process", "devices"])
+def test_check_source_without_gradle_needs_the_locks_and_the_scripts(project, missing):
+    root, git = project
+    for name in {"package-lock.json", "requirements.txt", "setup", "process", "devices"} - {missing}:
+        (root / name).touch()
+    commit = commit_all(git)
+    with pytest.raises(Error, match=f"has no {missing}"):
+        steps.check_source(root, commit, SITE)
+    (root / missing).touch()
+    steps.check_source(root, commit_all(git), SITE)
+
+
+def test_check_config_without_gradle():
+    steps.check_config("Site", SITE)
+    with pytest.raises(Error, match="has tasks, which are for Gradle, and setup"):
+        steps.check_config("Site", SITE | {"tasks": [":app"]})
+    for key in ("setup", "build"):
+        with pytest.raises(Error, match=f"{key} of Site must be a plain path"):
+            steps.check_config("Site", {name: value for name, value in SITE.items() if name != key})
+    for key in ("setup", "build", "devices"):
+        for value in ("/usr/bin/id", "../setup", ["setup"]):
+            with pytest.raises(Error, match=f"{key} of Site must be a plain path"):
+                steps.check_config("Site", SITE | {key: value})
+
+
+def test_devices_come_from_the_commit(project):
+    root, git = project
+    (root / "devices").write_text("tokay\ncaiman\n")
+    commit = commit_all(git)
+    (root / "devices").write_text("later\n")
+    commit_all(git)
+    (root / "devices").write_text("uncommitted\n")
+    assert releases.devices(root, commit, "devices") == ["tokay", "caiman"]
+
+
+@pytest.mark.parametrize("text", ["", "tokay\n\n", "tokay caiman\n", "../x\n", "Tokay\n"])
+def test_bad_list_of_devices(project, text):
+    root, git = project
+    (root / "devices").write_text(text)
+    with pytest.raises(Error, match="not a list of device names"):
+        releases.devices(root, commit_all(git), "devices")
+
+
+def test_release_numbers(tmp_path, monkeypatch):
+    monkeypatch.setattr(releases, "BASE", tmp_path.as_uri())
+    texts = {f"tokay-{channel}": f"2026122600 1798328106 tokay {channel}\n" for channel in releases.CHANNELS}
+    for name, text in texts.items():
+        (tmp_path / name).write_text(text)
+    assert releases.fetch(["tokay"]) == texts
+    for bad in ["", "<html>", "2026122600 1798328106 caiman beta\n", "202612260 1798328106 tokay beta\n",
+                "2026122600 1798328106 tokay beta\nmore\n", "2026122600 1798328106 tokay beta" + " " * 300]:
+        (tmp_path / "tokay-beta").write_text(bad)
+        with pytest.raises(Error, match="tokay-beta is not the metadata of a release"):
+            releases.fetch(["tokay"])
+    (tmp_path / "tokay-beta").unlink()
+    with pytest.raises(Error, match="cannot download .*tokay-beta"):
+        releases.fetch(["tokay"])
 
 
 def test_check_config():
@@ -898,6 +965,8 @@ def test_check_config():
     steps.check_config("App", good)
     for name, config in common.load_toml("projects.toml").items():
         steps.check_config(name, config)
+    # nginx starts as root on the servers, so its configuration must not come from the VM.
+    assert common.load_toml("projects.toml")["grapheneos.org"]["collect"] == ["static-tmp"]
     for bad in ({"tasks": []}, {"collect": []}, {"collect": "app/*.apk"}, {"tasks": [1]}):
         with pytest.raises(Error, match="must be a list of one or more strings"):
             steps.check_config("App", good | bad)
@@ -919,9 +988,9 @@ def fake_vm(monkeypatch):
         with open(status, "r+b") as f:
             f.write(fake["status"])
 
-    def job_image(path, project, commit, job):
+    def job_image(path, project, commit, job, releases):
         Path(path).touch(exist_ok=False)
-        fake.update(project=project, commit=commit, job=job)
+        fake.update(project=project, commit=commit, job=job, releases=releases)
 
     def disk(path, size):
         Path(path).touch(exist_ok=False)
@@ -934,9 +1003,9 @@ def fake_vm(monkeypatch):
     return fake
 
 
-def run_step(tmp_path, step, **kwargs):
+def run_step(tmp_path, step, config=None, **kwargs):
     machine = steps.Machine("firecracker", "vmlinux", "rootfs", "toolchain", 2, 1024)
-    config = {"tasks": [":app:assembleRelease"], "collect": ["*.apk"]}
+    config = config or {"tasks": [":app:assembleRelease"], "collect": ["*.apk"]}
     return steps.run_step(machine, step, run_dir=tmp_path, project="p", commit="c", config=config, **kwargs)
 
 
@@ -960,6 +1029,16 @@ def test_fetch_step_gets_the_proxy(tmp_path, fake_vm):
     run_step(tmp_path, "fetch", vsock_dir="net")
     assert fake_vm["vsock_dir"] == "net" and "input" not in {drive.id for drive in fake_vm["drives"]}
     assert fake_vm["job"] == {"step": "fetch", "tasks": [":app:assembleRelease"], "proxy_port": network.VSOCK_PORT}
+
+
+def test_steps_without_gradle(tmp_path, fake_vm):
+    for step, kwargs, job in [
+        ("fetch", {"vsock_dir": "net"}, {"proxy_port": network.VSOCK_PORT}),
+        ("build", {"input_disk": "fetched", "releases": {"tokay-beta": "1"}}, {"collect": ["static-tmp"], "releases": True}),
+    ]:
+        run_step(tmp_path, step, config=SITE, **kwargs)
+        assert fake_vm["job"] == {"step": step, "setup": "setup", "build": "process"} | job
+    assert fake_vm["releases"] == {"tokay-beta": "1"}
 
 
 def test_size_of_a_vm_is_what_firecracker_accepts(tmp_path, monkeypatch):

@@ -12,15 +12,19 @@ of the release controls:
   the verified Kotlin Gradle plugin jar for npm tarballs;
 
 or, for lock entries without an integrity, in npm-pins.txt next to this script.
+For a project without Gradle, the lists are package-lock.json and
+requirements.txt.
 
 Names and paths inside the archive are never used: every accepted file is
-placed at a path derived from the trusted lists. Nothing else about the
+placed at a path derived from the trusted lists, or for a Python wheel, whose
+name requirements.txt does not have, from its content. Nothing else about the
 archive reaches the output, which the build can read.
 """
 
 import argparse
 import base64
 import binascii
+import email
 import hashlib
 import json
 import os
@@ -56,6 +60,8 @@ KGP_YARN_LOCK = "org/jetbrains/kotlin/gradle/targets/js/yarn/yarn.lock"
 YARN_MIRROR_NAME = re.compile(
     r"/(?:(@[^/]+)(?:/|%2f))?[^/]+/(?:-|_attachments)/(?:@[^/]+/)?([^/]+)$"
 )
+
+NPM_REGISTRY = "https://registry.npmjs.org/"
 
 HASHES = ("sha256", "sha512")
 CHUNK = 1 << 20
@@ -258,6 +264,52 @@ def add_npm_lock(text, source, wanted, pins, problems):
     return placements
 
 
+def add_package_lock(path, wanted, problems):
+    """Index the tarballs of an npm lock file at their paths in the registry.
+
+    Returns the paths of those that npm installs on every system.
+    """
+    with open(path, encoding="utf-8") as f:
+        packages = json.load(f).get("packages", {})
+    needed = set()
+    for name, package in packages.items():
+        url = package.get("resolved")
+        if name == "" or package.get("link"):
+            continue  # the project itself, or a directory in it
+        digests = integrity_digests(package.get("integrity"))
+        if not digests or not url or not url.startswith(NPM_REGISTRY):
+            problems.append(f"npm: package-lock.json has no hash or no address in {NPM_REGISTRY} for {name}")
+            continue
+        placement = safe_relpath("npm-registry", url.removeprefix(NPM_REGISTRY))
+        for algo, digest in digests:
+            wanted.add(algo, digest, placement)
+        if not package.get("optional"):
+            needed.add(placement)
+    return needed
+
+
+def add_requirements(path, wanted):
+    """Index the files that a pip requirements file accepts, at paths made of their hashes."""
+    with open(path, encoding="utf-8") as f:
+        lines = [line for line in f if not line.lstrip().startswith("#")]
+    for algo, digest in re.findall(r"--hash=(\w+):(\w+)", "".join(lines)):
+        if algo in HASHES:
+            wanted.add(algo, digest, f"python/{algo}-{digest}")
+
+
+def wheel_name(path):
+    """The file name of a wheel, which pip needs and which says what is in it already."""
+    try:
+        with zipfile.ZipFile(path) as wheel:
+            [info] = [name for name in wheel.namelist() if re.fullmatch(r"[^/]+\.dist-info/WHEEL", name)]
+            tags = email.message_from_bytes(wheel.read(info)).get_all("Tag", [])
+        columns = zip(*(tag.strip().split("-") for tag in tags), strict=True)
+        python, abi, platform = (".".join(sorted(set(column))) for column in columns)
+    except (zipfile.BadZipFile, ValueError) as e:
+        raise FilterError(f"{path} is not a wheel") from e
+    return safe_component(f"{info.removesuffix('.dist-info/WHEEL')}-{python}-{abi}-{platform}.whl", "wheel name")
+
+
 class Input:
     """A tar archive read by member offsets, so accepted files can be re-read."""
 
@@ -432,6 +484,8 @@ def main(argv=None):
     parser.add_argument("--source", required=True, help="project source tree of the release")
     parser.add_argument("--input", required=True, help="tar archive from the fetch step")
     parser.add_argument("--output", required=True, help="new directory for accepted files")
+    parser.add_argument("--pins", choices=["gradle", "packages"], default="gradle",
+                        help="where the source has its hashes: the files of Gradle, or of npm and pip")
     parser.add_argument(
         "--npm-pins",
         default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "npm-pins.txt"),
@@ -439,7 +493,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        return run(args)
+        return {"gradle": run, "packages": run_packages}[args.pins](args)
     except FilterError as e:
         print(f"depfilter: {e}", file=sys.stderr)
         return 1
@@ -495,9 +549,39 @@ def run(args):
         f"{distribution}; dropped {inp.dropped()} files",
         file=sys.stderr,
     )
+    warn(problems)
+    return 0
+
+
+def run_packages(args):
+    problems = []
+    wanted = Wanted()
+    needed = add_package_lock(os.path.join(args.source, "package-lock.json"), wanted, problems)
+    add_requirements(os.path.join(args.source, "requirements.txt"), wanted)
+
+    inp = Input(args.input)
+    inp.scan()
+    out = Output(args.output)
+    place_wanted(wanted, inp, out)
+    wheels = [rel for rel in out.placed if rel.startswith("python/")]
+    for rel in wheels:
+        out.link(rel, f"wheels/{wheel_name(out.path(rel))}")
+
+    missing = needed - set(out.placed)
+    if missing:
+        problems.append(f"npm: {len(missing)} of {len(needed)} tarballs of package-lock.json were not fetched")
+    print(
+        f"depfilter: accepted {sum(rel.startswith('npm-registry/') for rel in out.placed)} npm tarballs and "
+        f"{len(wheels)} Python wheels; dropped {inp.dropped()} files",
+        file=sys.stderr,
+    )
+    warn(problems)
+    return 0
+
+
+def warn(problems):
     for problem in problems:
         print(f"depfilter: warning: {problem}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":

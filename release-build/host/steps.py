@@ -34,13 +34,24 @@ class Machine:
 
 def check_config(name, config):
     """Fail if the entry of project name in projects.toml has a mistake that would only show after the VMs."""
-    for key in ("tasks", "collect"):
+    scripts = [key for key in ("setup", "build", "devices") if key in config]
+    if "tasks" in config and scripts:
+        raise Error(f"projects.toml: {name} has tasks, which are for Gradle, and {scripts[0]}, which is not")
+    for key in ("collect",) if scripts else ("tasks", "collect"):
         values = config.get(key)
         if not isinstance(values, list) or not values or not all(isinstance(value, str) for value in values):
             raise Error(f"projects.toml: {key} of {name} must be a list of one or more strings")
     for pattern in config["collect"]:
-        if os.path.normpath(pattern) != pattern or pattern.startswith(("/", "..")) or pattern == ".":
+        if not _is_inside(pattern):
             raise Error(f"projects.toml: {name} collects {pattern}, which is not a plain path inside the project")
+    for key in ("setup", "build", *scripts) if scripts else ():
+        value = config.get(key)
+        if not isinstance(value, str) or not _is_inside(value):
+            raise Error(f"projects.toml: {key} of {name} must be a plain path inside the project")
+
+
+def _is_inside(path):
+    return os.path.normpath(path) == path and not path.startswith(("/", "..")) and path != "."
 
 
 def prepare(cache, toolchain, vcpus, mem_mib):
@@ -104,9 +115,13 @@ def _rev_parse(project, rev):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def check_source(project, commit):
-    """Fail if commit lacks a file that the build VM needs to check the dependencies."""
-    paths = ["gradle/verification-metadata.xml", "gradle/wrapper/gradle-wrapper.properties"]
+def check_source(project, commit, config):
+    """Fail if commit lacks a file that the build VM needs to check the dependencies, or one that config names."""
+    if "tasks" in config:
+        paths = ["gradle/verification-metadata.xml", "gradle/wrapper/gradle-wrapper.properties"]
+    else:
+        paths = ["package-lock.json", "requirements.txt"]
+        paths += [config[key] for key in ("setup", "build", "devices") if key in config]
     found = run(
         ["git", "-C", project, "ls-tree", "--name-only", commit, "--", *paths],
         env=git_env(), stdout=subprocess.PIPE, text=True,
@@ -116,22 +131,26 @@ def check_source(project, commit):
             raise Error(f"{commit} has no {path}")
 
 
-def run_step(machine, step, *, run_dir, project, commit, config, input_disk=None, vsock_dir=None):
+def run_step(machine, step, *, run_dir, project, commit, config, input_disk=None, vsock_dir=None,
+             releases=None):
     """Run the fetch or build step and return the path of its output disk.
 
     The fetch step needs vsock_dir, where the proxy listens; the build step
-    needs input_disk, the fetch step's output.
+    needs input_disk, the fetch step's output, and gets releases, what
+    releases.fetch returned, if the project uses the release numbers.
     """
     if (step == "fetch") != (vsock_dir is not None) or (step == "build") != (input_disk is not None):
         raise ValueError(f"the {step} step got the wrong inputs")
-    job = {"step": step, "tasks": config["tasks"]}
+    job = {"step": step, **{key: config[key] for key in ("tasks", "setup", "build") if key in config}}
     if step == "fetch":
         job["proxy_port"] = network.VSOCK_PORT
     else:
         job["collect"] = config["collect"]
+        if releases is not None:
+            job["releases"] = True
     disk = lambda name: os.path.join(run_dir, f"{step}-{name}")
     log(f"making the disks of the {step} VM")
-    images.job_image(disk("job.ext4"), project, commit, job)
+    images.job_image(disk("job.ext4"), project, commit, job, releases)
     images.scratch_disk(disk("scratch.img"), SCRATCH_SIZE)
     images.blank_disk(disk("output.img"), OUTPUT_SIZE[step])
     images.blank_disk(disk("status.img"), STATUS_SIZE)

@@ -9,9 +9,10 @@ collects. Anything else stops the extraction with an error.
 Programs run code that they find in the current directory: git, for one, runs
 commands named in a repository's config, even for `git status` in a shell
 prompt. So no name may start with a dot, which covers .git, or be HEAD, without
-which git takes no directory for a repository. The output may be copied to a
-file system that ignores case and dots at the end of a name, such as exFAT, so
-HEAD is refused in any case and no name may end with a dot.
+which git takes no directory for a repository. Only .well-known is allowed,
+which web sites need. The output may be copied to a file system that ignores
+case and dots at the end of a name, such as exFAT, so HEAD is refused in any
+case and no name may end with a dot.
 """
 
 import fnmatch
@@ -30,6 +31,8 @@ MAX_NAME_PART = 255
 # can have a meaning: - starts an option, + a command of vim, and @ a file with
 # more arguments, for 7z among others.
 NAME_PART = re.compile(r"[A-Za-z0-9_]([A-Za-z0-9._+@-]*[A-Za-z0-9_+@-])?")
+# RFC 8615 fixes this name for web sites. No program runs what is in it.
+WELL_KNOWN = ".well-known"
 
 
 def check_name(name, patterns):
@@ -47,6 +50,8 @@ def check_name(name, patterns):
 
 
 def _is_plain(part):
+    if part == WELL_KNOWN:
+        return True
     return len(part) <= MAX_NAME_PART and NAME_PART.fullmatch(part) and part.lower() != "head"
 
 

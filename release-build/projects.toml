@@ -2,6 +2,12 @@
 # checkout directory.
 #
 # tasks:   Gradle tasks that both VMs run.
+# setup:   for a project without Gradle, a script that installs the npm and
+#          Python packages of its package-lock.json and requirements.txt. Both
+#          VMs run it.
+# build:   the script that makes the outputs after setup, only in the build VM.
+# devices: a file with the device names, one on each line, whose current OS
+#          release numbers the build script reads from $RELEASES_BASE.
 # collect: globs, relative to the project, of the outputs. A matching directory
 #          is copied with everything in it.
 
@@ -13,3 +19,11 @@ collect = [
     "app/android/build/outputs/mapping/release/mapping.txt",
     "app/web/build/dist/wasmJs/productionExecutable",
 ]
+
+["grapheneos.org"]
+setup = "setup"
+build = "process-static"
+devices = "devices"
+# Not nginx-tmp: nginx starts as root on the servers, so deploy-static takes its
+# configuration from the checkout.
+collect = ["static-tmp"]

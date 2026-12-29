@@ -10,7 +10,8 @@ files that the filter accepts: the project's code, and the plugins and
 libraries it runs, get nothing that the source does not pin.
 
 Disks, whose devices /init passes as a JSON object in the first argument:
-  job        this disk, mounted at /job: job.json, guest scripts, project source
+  job        this disk, mounted at /job: job.json, guest scripts, project source,
+             and the OS release numbers if the project uses them
   toolchain  JDK and Android SDK, mounted read-only at /opt/toolchain
   scratch    an empty ext4 file system, mounted at /work
   output     raw disk that the step writes a tar stream to
@@ -170,13 +171,21 @@ def step_command(job, disks):
     elif job["step"] == "build":
         command += ["--deps", DEPS]
         command += [arg for pattern in job["collect"] for arg in ("--collect", pattern)]
+        if job.get("releases"):
+            command += ["--releases", "/job/releases"]
     else:
         raise ValueError(f"unknown step {job['step']!r}")
-    return command + [arg for task in job["tasks"] for arg in ("--task", task)]
+    if "tasks" in job:
+        return command + [arg for task in job["tasks"] for arg in ("--task", task)]
+    command += ["--setup-script", job["setup"]]
+    if job["step"] == "build":
+        command += ["--build-script", job["build"]]
+    return command
 
 
-def filter_command(disks):
+def filter_command(job, disks):
     command = ["/usr/bin/python3", "-I", "/job/guest/depfilter.py", "--source", "/job/src"]
+    command += ["--pins", "gradle" if "tasks" in job else "packages"]
     return command + ["--input", disks["input"], "--output", DEPS]
 
 
@@ -187,7 +196,7 @@ def run_job(job, disks):
         (BUILDER, step_command(job, disks), BUILDER_ENV, "/work"),
     ]
     if job["step"] == "build":
-        commands.insert(0, (FILTER, filter_command(disks), PLAIN_ENV, "/"))
+        commands.insert(0, (FILTER, filter_command(job, disks), PLAIN_ENV, "/"))
     setup(disks)
     if job["step"] == "fetch":
         start_proxy_bridge(job["proxy_port"])

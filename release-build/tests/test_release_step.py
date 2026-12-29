@@ -35,8 +35,8 @@ class Guest:
         with zipfile.ZipFile(self.distribution, "w") as dist:
             dist.writestr(info, '#!/bin/bash -e\nprintf "%s\\n" "$@" > "$HOME/arguments"\n' + script)
 
-    def run(self, step, *args):
-        command = ["/usr/bin/python3", "-IB", STEP, step, "--src", self.src, "--out", self.out, "--task", ":release", *args]
+    def run(self, step, *args, what=("--task", ":release")):
+        command = ["/usr/bin/python3", "-IB", STEP, step, "--src", self.src, "--out", self.out, *what, *args]
         env = {"PATH": "/usr/bin", "HOME": str(self.home), "JAVA_HOME": "/jdk", "ANDROID_HOME": "/sdk"}
         return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
 
@@ -174,3 +174,53 @@ def test_build_fails_instead_of_leaving_something_out(guest, build, script, glob
     result = build(*globs)
 
     assert result.returncode == 1 and message in result.stderr
+
+
+def script(guest, name, text):
+    path = guest.src / name
+    path.write_text("#!/bin/bash -e\n" + text)
+    path.chmod(0o755)
+
+
+def test_fetch_without_gradle_packs_the_downloads_of_npm_and_pip(guest):
+    body, tarball = ".cache/pip/http-v2/a/b.body", ".npm/_cacache/content-v2/sha512/a"
+    script(guest, "setup", f'''
+        for file in {body} {tarball} .cache/pip/http-v2/a/b .npm/_cacache/index-v5/a; do install -D /dev/null "$HOME/$file"; done
+        [[ $https_proxy = http://127.0.0.1:1 && $PATH = /jdk/bin:* && $PWD = */src ]]
+    ''')
+
+    result = guest.run("fetch", "--proxy", "127.0.0.1:1", what=("--setup-script", "setup"))
+
+    assert result.returncode == 0, result.stderr
+    assert guest.names() == [body, tarball]
+
+
+def test_build_without_gradle_installs_from_the_accepted_files(guest, tmp_path):
+    deps = tmp_path / "deps"
+    (deps / "npm-registry/@s/a/-").mkdir(parents=True)
+    (deps / "npm-registry/@s/a/-/a-1.tgz").write_text("tarball")
+    script(guest, "setup", '''
+        [[ $PIP_NO_INDEX = 1 ]]
+        curl -sf "${npm_config_registry}@s/a/-/a-1.tgz" > installed
+        echo "$PIP_FIND_LINKS" >> installed
+    ''')
+    script(guest, "process", 'mkdir web; mv installed web; echo "$RELEASES_BASE" > web/base')
+
+    result = guest.run(
+        "build", "--deps", deps, "--collect", "web", "--releases", "/job/releases", "--build-script", "process",
+        what=("--setup-script", "setup"),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert guest.names() == ["web", "web/base", "web/installed"]
+    assert (guest.src / "web/installed").read_text() == f"tarball{deps}/wheels\n"
+    assert (guest.src / "web/base").read_text() == "file:///job/releases\n"
+
+
+def test_build_without_gradle_stops_when_a_script_fails(guest, tmp_path):
+    script(guest, "setup", "exit 3")
+    script(guest, "process", "mkdir web")
+    result = guest.run("build", "--deps", tmp_path, "--collect", "web", "--build-script", "process",
+                       what=("--setup-script", "setup"))
+    assert result.returncode == 1 and "failed with exit code 3" in result.stderr
+    assert not (guest.src / "web").exists()

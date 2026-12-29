@@ -50,7 +50,7 @@ def build(tmp_path, monkeypatch):
         return ["app.apk", "web", "web/index.html"]
 
     monkeypatch.setattr(module.steps, "resolve_commit", lambda project, rev: {"v1": "c" * 40}[rev])
-    monkeypatch.setattr(module.steps, "check_source", lambda project, commit: None)
+    monkeypatch.setattr(module.steps, "check_source", lambda project, commit, config: None)
     monkeypatch.setattr(module.steps, "prepare", prepare)
     monkeypatch.setattr(module.steps, "check_space", lambda cache: None)
     monkeypatch.setattr(module.steps, "run_step", run_step)
@@ -89,7 +89,7 @@ def test_only_the_fetch_vm_gets_the_proxy_and_only_the_build_vm_makes_the_output
          build.vm.default_vcpus(), build.vm.DEFAULT_MEM_MIB),
         ("fetch", "machine", source | {"vsock_dir": f"{run_dir}/net"}),
         ("proxy stopped",),
-        ("build", "machine", source | {"input_disk": f"{run_dir}/fetch-output.img"}),
+        ("build", "machine", source | {"input_disk": f"{run_dir}/fetch-output.img", "releases": None}),
         ("extract", f"{run_dir}/build-output.img", config["collect"], build.steps.OUTPUT_SIZE["build"]),
     ]
 
@@ -100,6 +100,19 @@ def test_build_prints_the_hash_of_every_file(build, tmp_path, capsys):
         f"{hashlib.sha256(data).hexdigest()}  {tmp_path}/out/{name}"
         for name, data in [("app.apk", b"apk"), ("web/index.html", b"web")]
     ]
+
+
+def test_release_numbers_go_to_the_build_vm_and_stay_with_the_outputs(build, tmp_path, monkeypatch, capsys):
+    (tmp_path / "Backup").rename(tmp_path / "grapheneos.org")
+    monkeypatch.setattr(sys, "argv", ["build", str(tmp_path / "grapheneos.org"), *sys.argv[2:]])
+    monkeypatch.setattr(build.releases, "devices", lambda project, commit, path: [commit, path])
+    monkeypatch.setattr(build.releases, "fetch", lambda names: {"names": f"{names}\n", "b": "2\n"})
+    build.main()
+    metadata = {"names": f"{['c' * 40, 'devices']}\n", "b": "2\n"}
+    steps = {call[0]: call[-1] for call in build.calls if call[0] in ("fetch", "build")}
+    assert "releases" not in steps["fetch"] and steps["build"]["releases"] == metadata
+    assert (tmp_path / "out/os-releases.txt").read_text() == "".join(metadata.values())
+    assert capsys.readouterr().out.splitlines()[-1].endswith(f"  {tmp_path}/out/os-releases.txt")
 
 
 def test_failed_build_keeps_only_the_logs(build, tmp_path, monkeypatch):

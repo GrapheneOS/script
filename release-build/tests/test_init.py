@@ -64,12 +64,27 @@ def test_build_filters_the_input_before_the_builder_runs(init):
     assert filter_run[2][filter_run[2].index("--input") + 1] == "/dev/input"
     # The pins come from the source on the read-only job disk, not from the builder's copy.
     assert filter_run[2][filter_run[2].index("--source") + 1] == "/job/src"
+    assert filter_run[2][filter_run[2].index("--pins") + 1] == "gradle"
     deps = filter_run[2][filter_run[2].index("--output") + 1]
     for _, user, argv, env in builder_runs:
         assert user == init.BUILDER
         assert "/dev/input" not in argv and "/dev/input" not in env.values()
     command = builder_runs[-1][2]
     assert command[command.index("--deps") + 1] == deps
+
+
+def test_project_without_gradle(init):
+    scripts = {"setup": "setup", "build": "process"}
+    assert init.run_job({"step": "fetch", "proxy_port": 1234} | scripts, DISKS) == 0
+    assert init.events[-1][2][-2:] == ["--setup-script", "setup"]
+
+    job = {"step": "build", "collect": ["web"], "releases": True} | scripts
+    assert init.run_job(job, DISKS | {"input": "/dev/input"}) == 0
+    commands = {event[0]: event[2] for event in init.events if len(event) == 4}
+    assert commands["depfilter.py"][-6:-4] == ["--pins", "packages"]
+    assert commands["release-step"][-6:] == [
+        "--releases", "/job/releases", "--setup-script", "setup", "--build-script", "process",
+    ]
 
 
 def test_build_stops_when_the_filter_fails(init):
