@@ -10,27 +10,16 @@ TARGET=$2
 
 OS_CHECKOUT_ROOT=$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")
 
-IS_MALIBU=0
-IS_LAGUNA=0
-SHOULD_REPO_SYNC=0
-
 if [[ $TARGET == @(spacecraft|yogi) ]]; then
-    IS_MALIBU=1
     PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/spacecraft-kernels/6.18")
-    KERNEL_REPO_URL="https://github.com/GrapheneOS/kernel_pixel"
-    KERNEL_REPO_URL_SSH="git@github.com:GrapheneOS/kernel_pixel"
-    SHOULD_REPO_SYNC=1
 elif [[ $TARGET == @(muzel|rango) ]]; then
-    IS_LAGUNA=1
     PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/laguna-kernels/6.18")
-    KERNEL_REPO_URL="https://github.com/GrapheneOS/kernel_pixel"
-    KERNEL_REPO_URL_SSH="git@github.com:GrapheneOS/kernel_pixel"
-    SHOULD_REPO_SYNC=1
 else
-    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/$TARGET-kernels/6.1")
-    KERNEL_REPO_URL="https://gitlab.com/grapheneos/kernel_pixel_6.1"
-    KERNEL_REPO_URL_SSH="git@gitlab.com:grapheneos/kernel_pixel_6.1"
+    PREBUILTS_REPO=$(realpath "$OS_CHECKOUT_ROOT/device/google/pixel-kernels/6.18")
 fi
+
+KERNEL_REPO_URL="https://github.com/GrapheneOS/kernel_pixel"
+KERNEL_REPO_URL_SSH="git@github.com:GrapheneOS/kernel_pixel"
 
 [[ -e $PREBUILTS_REPO ]] || user_error "$PREBUILTS_REPO doesn't exist"
 
@@ -41,7 +30,7 @@ cd "$KERNEL_SRC_DIR"
 is_kernel_src_clean() {
     local status
     status=$(git status --short) || return 1
-    if [[ $status == "" && $SHOULD_REPO_SYNC == 1 && -e .repo/manifest.xml ]]; then
+    if [[ $status == "" && -e .repo/manifest.xml ]]; then
         # projects fetched by sync.sh are ignored by the top-level repository
         status=$(repo forall -c 'git status --short') || return 1
     fi
@@ -69,12 +58,8 @@ if [[ ! -v SKIP_REPO_SYNC ]]; then
     git fetch origin "$KERNEL_BRANCH"
     git checkout "origin/$KERNEL_BRANCH"
 
-    if [[ $SHOULD_REPO_SYNC == 1 ]]; then
-        # check out the pinned revisions in projects that are on a local branch
-        ./sync.sh --detach
-    else
-        git submodule update --recursive
-    fi
+    # check out the pinned revisions in projects that are on a local branch
+    ./sync.sh --detach
 
     is_kernel_src_clean || user_error "$KERNEL_SRC_DIR is not clean after branch switch"
 fi
@@ -93,21 +78,12 @@ if [[ -d $KERNEL_OUT_DIR ]]; then
     fi
 fi
 
-if [[ $IS_LAGUNA == 1 || $IS_MALIBU == 1 ]]; then
-    "./build_$TARGET.sh"
-else
-    KLEAF_REPO_MANIFEST=aosp_manifest.xml "./build_$TARGET.sh" --lto="${KERNEL_LTO_MODE:-"full"}"
-fi
+"./build_$TARGET.sh"
 
 DIST_DIR="$KERNEL_OUT_DIR/$TARGET/dist"
 [[ -d $DIST_DIR ]] || user_error "$DIST_DIR is missing after successful build"
 
-if [[ $IS_LAGUNA == 1 || $IS_MALIBU == 1 ]]; then
-    DEST_DIR_RELATIVE="grapheneos/$TARGET"
-else
-    DEST_DIR_RELATIVE="grapheneos"
-fi
-
+DEST_DIR_RELATIVE="grapheneos/$TARGET"
 DEST_DIR="$PREBUILTS_REPO/$DEST_DIR_RELATIVE"
 
 rm -rf "$DEST_DIR"
