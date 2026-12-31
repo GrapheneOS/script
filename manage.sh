@@ -84,7 +84,7 @@ for repo in ${independent[@]}; do
     elif [[ $action == push ]]; then
         git push
     elif [[ $action == default ]]; then
-        if [[ $repo != @(hardened_malloc|kernel_pixel_6.1|kernel_pixel_6.18|kernel_pixel_6.18_stallion|kernel_pixel_6.18_muzel|kernel_pixel_6.18_spacecraft|platform_external_SpeechServices|platform_external_vanadium) ]]; then
+        if [[ $repo != @(hardened_malloc|kernel_pixel_6.18|kernel_pixel_6.18_stallion|kernel_pixel_6.18_muzel|kernel_pixel_6.18_spacecraft|platform_external_SpeechServices|platform_external_vanadium) ]]; then
             gh repo edit GrapheneOS/$repo --default-branch $branch
         fi
     fi

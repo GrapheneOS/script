@@ -102,26 +102,12 @@ readonly aosp_forks=(
 readonly independent=(
     adevtool
     branding
-    device_google_akita-kernels_6.1
-    device_google_bluejay-kernels_6.1
-    device_google_caimito-kernels_6.1
-    device_google_comet-kernels_6.1
-    device_google_felix-kernels_6.1
     device_google_laguna-kernels_6.18
-    device_google_lynx-kernels_6.1
-    device_google_pantah-kernels_6.1
     device_google_pixel-kernels_6.18
-    device_google_raviole-kernels_6.1
-    device_google_shusky-kernels_6.1
     device_google_spacecraft-kernels_6.18
-    device_google_stallion-kernels_6.1
-    device_google_tangorpro-kernels_6.1
-    device_google_tegu-kernels_6.1
     hardened_malloc
-    kernel_common-6.1
     kernel_common-6.18
     kernel_manifest-6.18
-    kernel_pixel_6.1
     kernel_pixel_6.18
     kernel_pixel_6.18_stallion
     kernel_pixel_6.18_muzel
