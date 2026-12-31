@@ -137,6 +137,8 @@ readonly independent=(
     platform_external_GmsCompatConfig
     platform_external_Info
     platform_external_Messaging
+    platform_external_NearbyShare
+    platform_external_NearbyShareAWDL
     platform_external_PdfViewer
     platform_external_SpeechServices
     platform_external_talkback
